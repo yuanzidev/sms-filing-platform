@@ -1568,3 +1568,79 @@ def test_delete_by_import_archives_records_and_logs(
         ).first()
         assert log is not None
         assert "删除 1 条" in (log.detail or "")
+
+
+def test_import_mixed_new_and_existing_rows_keeps_file_order(client: TestClient, superuser_token_headers: dict[str, str]) -> None:
+    marker = _unique_marker()
+    endpoint = f"{settings.API_V1_STR}/qualifications/import"
+    signature = f"混合顺序签名{marker}"
+    headers = ["企业名称", "短信签名", "责任人手机号"]
+
+    def upload(rows: list[list[str]]) -> dict[str, object]:
+        response = client.post(
+            endpoint,
+            headers=superuser_token_headers,
+            files={"file": ("mixed.xlsx", _build_xlsx(headers, rows))},
+        )
+        assert response.status_code == 200, response.text
+        body: dict[str, object] = response.json()
+        return body
+
+    assert upload([[f"首导入乙{marker}", signature, "1"]])["success_count"] == 1
+    result = upload([
+        [f"二导入丙{marker}", signature, "2"],
+        [f"首导入乙{marker}", signature, "3"],
+        [f"二导入丁{marker}", signature, "4"],
+    ])
+    assert result["success_count"] == 2
+    assert result["updated_count"] == 1
+
+    with Session(engine) as session:
+        rows = session.exec(
+            select(QualificationInfo).where(QualificationInfo.sms_signature == signature)
+        ).all()
+    second_batch = [r for r in rows if r.enterprise_name != f"首导入乙{marker}"]
+    stamped = {r.enterprise_name for r in rows if r.created_at == second_batch[0].created_at}
+    assert stamped == {f"二导入丙{marker}", f"首导入乙{marker}", f"二导入丁{marker}"}
+
+    listed = client.post(
+        f"{settings.API_V1_STR}/qualifications/batch-by-signatures",
+        headers=superuser_token_headers,
+        json={"signatures": [signature]},
+    )
+    names = [item["enterprise_name"] for item in listed.json()["matched_qualifications"]]
+    assert names == [f"二导入丙{marker}", f"首导入乙{marker}", f"二导入丁{marker}"]
+
+
+def test_delete_by_import_counts_each_record_once_across_overlapping_rows(client: TestClient, superuser_token_headers: dict[str, str]) -> None:
+    marker = _unique_marker()
+    _seed_import_delete_targets(marker)
+    signature = f"删除签名甲{marker}"
+    files = {"file": ("overlap.xlsx", _build_xlsx(
+        ["短信签名", "开始时间", "结束时间"],
+        [[signature, "2026-05-01 10:00:00", ""], [signature, "2026-05-01", ""]],
+    ))}
+    preview = client.post(f"{settings.API_V1_STR}/qualifications/import/parse-delete", headers=superuser_token_headers, files=files)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["matched_count"] == 1
+    assert preview.json()["total"] == 2
+    deleted = client.post(f"{settings.API_V1_STR}/qualifications/import/delete", headers=superuser_token_headers, files=files)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["deleted_count"] == 1
+    with Session(engine) as session:
+        log = session.exec(
+            select(OperationLog).where(OperationLog.action == "import_batch_delete").order_by(OperationLog.created_at.desc())  # type: ignore[attr-defined]
+        ).first()
+        assert log is not None
+        assert "删除 1 条" in (log.detail or "")
+
+
+def test_parse_delete_list_rejects_non_utf8_csv(client: TestClient, superuser_token_headers: dict[str, str]) -> None:
+    gbk_bytes = "签名,开始时间\n示例签名,2026-05-01\n".encode("gb2312")
+    r = client.post(
+        f"{settings.API_V1_STR}/qualifications/import/parse-delete",
+        headers=superuser_token_headers,
+        files={"file": ("gbk.csv", gbk_bytes)},
+    )
+    assert r.status_code == 400
+    assert "UTF-8" in r.json()["detail"]

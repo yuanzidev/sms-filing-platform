@@ -578,6 +578,9 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
         imported_at = utcnow()
         for obj, row_idx in zip(objects, data_row_indices, strict=True):
             obj.import_row_no = row_idx
+            # 整批统一导入时间：新记录与覆盖记录不跨秒，按 (created_at, import_row_no) 排序时才能还原文件行序。
+            obj.created_at = imported_at
+            obj.updated_at = imported_at
             key = _qualification_identity_key(obj)
             if key in seen_keys:
                 skipped_rows.append(row_idx)
@@ -1229,7 +1232,10 @@ def _parse_qualification_delete_rows(content: bytes, filename: str) -> list[tupl
     """解析批量删除清单，返回 (行号, 签名, 开始时间, 结束时间)，跳过空行。"""
     lower = filename.lower()
     if lower.endswith(".csv"):
-        raw_rows = list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
+        try:
+            raw_rows = list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
+        except (UnicodeDecodeError, csv.Error):
+            raise HTTPException(status_code=400, detail="无法解析 CSV 文件，请使用 UTF-8 编码或改用 .xlsx")
     elif lower.endswith(".xlsx"):
         try:
             wb = load_workbook(io.BytesIO(content))
@@ -1349,7 +1355,7 @@ def parse_qualification_delete_list(*, session: SessionDep, file: UploadFile = F
     matched, unmatched, _targets = _match_delete_rows(session, rows)
     return {
         "total": len(rows),
-        "matched_count": sum(len(m["records"]) for m in matched),
+        "matched_count": len({record["id"] for m in matched for record in m["records"]}),
         "matched": matched,
         "unmatched": unmatched,
     }
@@ -1361,9 +1367,10 @@ def delete_qualifications_by_import(
 ) -> Any:
     rows = _parse_qualification_delete_rows(file.file.read(), file.filename or "")
     matched, unmatched, targets = _match_delete_rows(session, rows)
-    for db_obj in targets:
+    unique_targets = list({item.id: item for item in targets}.values())
+    for db_obj in unique_targets:
         delete_qualification(session=session, db_obj=db_obj)
-    deleted_count = len(targets)
+    deleted_count = len(unique_targets)
     log_operation(
         session=session,
         user=current_user,

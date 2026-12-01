@@ -166,7 +166,7 @@ export function ImportDeleteDialog({ open, onOpenChange, onSuccess }: Props) {
                       <tbody>
                         {preview.matched.flatMap((m) =>
                           m.records.map((r) => (
-                            <tr key={r.id} className='border-t'>
+                            <tr key={`${m.row}:${r.id}`} className='border-t'>
                               <td className='p-1'>{m.signature}</td>
                               <td className='p-1'>{r.enterprise_name}</td>
                               <td className='p-1'>{r.library === 'primary' ? '主库' : '备用库'}</td>
