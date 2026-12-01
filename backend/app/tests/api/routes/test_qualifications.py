@@ -1371,3 +1371,67 @@ def test_batch_by_signatures_preserves_import_order(client: TestClient, superuse
     assert r.status_code == 200, r.text
     names = [item["enterprise_name"] for item in r.json()["matched_qualifications"]]
     assert names == [f"第一行{marker}", f"第二行{marker}", f"第三行{marker}", f"第四行{marker}"]
+
+
+def test_import_same_identity_replaces_whole_row_and_refreshes_time(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    marker = _unique_marker()
+    endpoint = f"{settings.API_V1_STR}/qualifications/import"
+    name, signature = f"替换企业{marker}", f"替换签名{marker}"
+    cert = f"91110000{marker[:8].upper()}"
+    fixed_time = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    headers = ["企业名称", "单位证件号码", "短信签名", "签名类型/来源", "责任人手机号"]
+
+    def upload(row: list) -> dict:
+        response = client.post(
+            endpoint,
+            headers=superuser_token_headers,
+            files={"file": ("replace.xlsx", _build_xlsx(headers, [row]))},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert upload([name, cert, signature, "", "13800000000"])["success_count"] == 1
+    with Session(engine) as session:
+        item = session.exec(select(QualificationInfo).where(QualificationInfo.sms_signature == signature)).one()
+        item_id = item.id
+        item.created_at = fixed_time
+        session.add(item)
+        session.commit()
+
+    result = upload([name, cert, signature, "自营签名", "13900000000"])
+    assert result["updated_count"] == 1
+    assert result["success_count"] == 0
+    with Session(engine) as session:
+        items = session.exec(select(QualificationInfo).where(QualificationInfo.sms_signature == signature)).all()
+    assert [i.id for i in items] == [item_id]
+    assert items[0].signature_type == "自营签名"
+    assert items[0].responsible_phone == "13900000000"
+    assert items[0].created_at != fixed_time
+    assert items[0].import_row_no == 2
+
+
+def test_import_identity_falls_back_to_enterprise_name_without_cert(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    marker = _unique_marker()
+    endpoint = f"{settings.API_V1_STR}/qualifications/import"
+    name, signature = f"无证企业{marker}", f"无证签名{marker}"
+    headers = ["企业名称", "短信签名", "责任人手机号"]
+
+    def upload(phone: str) -> dict:
+        response = client.post(
+            endpoint,
+            headers=superuser_token_headers,
+            files={"file": ("nocert.xlsx", _build_xlsx(headers, [[name, signature, phone]]))},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert upload("13800000000")["success_count"] == 1
+    assert upload("13900000000")["updated_count"] == 1
+    with Session(engine) as session:
+        items = session.exec(select(QualificationInfo).where(QualificationInfo.sms_signature == signature)).all()
+    assert len(items) == 1
+    assert items[0].responsible_phone == "13900000000"

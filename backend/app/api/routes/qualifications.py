@@ -49,6 +49,7 @@ from app.models import (
     SignatureSeriesRule,
     SignatureSeriesRuleInput,
 )
+from app.models.qualification_info import QualificationInfoBase
 from app.services.excel_image_extractor import (
     extract_cell_images_from_xlsx,
     extract_images_from_xlsx,
@@ -281,32 +282,6 @@ def download_qualification_template() -> Any:
     )
 
 
-_QUALIFICATION_DEDUP_FIELDS = [
-    "enterprise_name",
-    "cert_number",
-    "cert_type",
-    "legal_representative_name",
-    "legal_representative_cert_type",
-    "legal_representative_cert_number",
-    "legal_representative_cert_address",
-    "responsible_name",
-    "responsible_cert_type",
-    "responsible_cert_number",
-    "responsible_address",
-    "responsible_phone",
-    "handler_name",
-    "handler_cert_type",
-    "handler_cert_number",
-    "handler_address",
-    "handler_phone",
-    "sms_signature",
-    "signature_type",
-    "diversion_short_link",
-    "diversion_long_link",
-    "diversion_number",
-]
-
-
 def _sync_diversion_short_link(obj: Any) -> None:
     """Keep the legacy link_address column and the explicit short-link column aligned."""
     short_link = getattr(obj, "diversion_short_link", None)
@@ -332,8 +307,10 @@ def _dedup_value(value: Any) -> str:
     return str(value).strip()
 
 
-def _qualification_dedup_key(obj: QualificationInfo) -> tuple[str, ...]:
-    return tuple(_dedup_value(getattr(obj, field, None)) for field in _QUALIFICATION_DEDUP_FIELDS)
+def _qualification_identity_key(obj: QualificationInfo) -> tuple[str, str]:
+    """同一条资质的判定依据：单位证件号码（为空时退回企业名称）+ 短信签名。"""
+    identity = _dedup_value(obj.cert_number) or _dedup_value(obj.enterprise_name)
+    return identity, _dedup_value(obj.sms_signature)
 
 
 def _load_existing_qualifications(session: SessionDep, library: str = "primary") -> dict[tuple[str, ...], QualificationInfo]:
@@ -343,7 +320,7 @@ def _load_existing_qualifications(session: SessionDep, library: str = "primary")
     ).order_by(QualificationInfo.created_at.desc())).all()
     by_key: dict[tuple[str, ...], QualificationInfo] = {}
     for item in existing:
-        by_key.setdefault(_qualification_dedup_key(item), item)
+        by_key.setdefault(_qualification_identity_key(item), item)
     return by_key
 
 
@@ -599,7 +576,7 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
         imported_at = utcnow()
         for obj, row_idx in zip(objects, data_row_indices, strict=True):
             obj.import_row_no = row_idx
-            key = _qualification_dedup_key(obj)
+            key = _qualification_identity_key(obj)
             if key in seen_keys:
                 skipped_rows.append(row_idx)
                 continue
@@ -611,8 +588,12 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
                     existing.library = "primary"
                     auto_promoted_count += 1
             if existing is not None:
-                if obj.qualification_levels:
-                    existing.qualification_levels = obj.qualification_levels
+                kept_levels = existing.qualification_levels
+                for field_name in QualificationInfoBase.model_fields:
+                    if field_name not in ("library", "signature_series_names"):
+                        setattr(existing, field_name, getattr(obj, field_name))
+                if not obj.qualification_levels:
+                    existing.qualification_levels = kept_levels
                 existing.created_at = imported_at
                 existing.updated_at = imported_at
                 existing.import_row_no = row_idx
@@ -1004,7 +985,7 @@ def promote_backup_qualifications(
     primary_keys = set(_load_existing_qualifications(session, "primary"))
     selected: list[QualificationInfo] = []
     for item in session.exec(query.order_by(QualificationInfo.created_at.desc())).all():
-        key = _qualification_dedup_key(item)
+        key = _qualification_identity_key(item)
         if auto_compliance_reason(item.sms_signature, item.enterprise_name, item.signature_type) and key not in primary_keys:
             selected.append(item)
             primary_keys.add(key)
@@ -1038,7 +1019,7 @@ def manually_promote_backup_qualifications(
     if len(items) != len(set(body.ids)):
         raise HTTPException(status_code=400, detail="所选资质包含无效记录")
     primary_keys = set(_load_existing_qualifications(session, "primary"))
-    item_keys = [_qualification_dedup_key(item) for item in items]
+    item_keys = [_qualification_identity_key(item) for item in items]
     if any(key in primary_keys for key in item_keys) or len(item_keys) != len(set(item_keys)):
         raise HTTPException(status_code=409, detail="主库已有相同资质")
     for item in items:
