@@ -11,7 +11,7 @@
 
 ### 方案
 - `QualificationInfo` 新增 `import_row_no: int | None`，记录该行在导入文件中的行号。
-- `POST /qualifications/import`：Phase 1 新建对象时 `import_row_no = row_idx`；Phase 2 匹配到已有记录时同步更新。
+- `POST /qualifications/import`：Phase 1 新建对象时 `import_row_no = row_idx`；Phase 2 对本批所有对象统一 `created_at = updated_at = imported_at`（新记录与覆盖记录不跨秒，排序时才能按行号还原文件行序），匹配到已有记录时同步更新。
 - `get_qualifications_by_signatures`：改为 `order_by(created_at.asc(), import_row_no.asc())`，删除按签名重分组逻辑；对月/日/秒精度及无时间条件统一生效。
 - 历史数据 `import_row_no` 为空，Postgres ASC 默认 NULLS LAST，退化为按时间排序。
 - Alembic 迁移：新增可空整数列。
@@ -35,7 +35,7 @@
 - `POST /qualifications/import/parse-delete`（write_perm）：接收 `.xlsx` / `.csv`。每行解析为 `(签名, 开始时间, 结束时间)`。结束时间为空时：开始时间只填日期 → 整天 `[start, start+1天)`；填到时分秒 → 精确到秒 `[start, start+1s)`。填写结束时间则为时间段 `[start, end)`，结束时间只填日期时含该日整天。时间按本地时区转 UTC 后匹配 `created_at`，仅匹配 `archived == False`，不限主/备库。
   - 返回：`total`、`matched_count`、`matched: [{row, signature, start, end, records: [{id, enterprise_name, library, created_at}]}]`、`unmatched: [{row, signature, start, end, reason}]`，`reason` 为「签名为空」「时间格式无效」「签名不存在」或「时间不符」。签名为空或时间无法解析的行不参与匹配，直接列入未匹配。
   - CSV 按 UTF-8 读取（容忍 BOM）。
-- `POST /qualifications/import/delete`（write_perm）：同样解析与匹配，软删除（`archived = True`，与现有删除一致，保留外键引用），调用 `log_operation`（module=`qualifications`，action=`import_batch_delete`，detail 含 total / deleted / unmatched），返回 parse 结构加 `deleted_count`。
+- `POST /qualifications/import/delete`（write_perm）：同样解析与匹配，按记录 id 去重后软删除（`archived = True`，与现有删除一致，保留外键引用），调用 `log_operation`（module=`qualifications`，action=`import_batch_delete`，detail 含 total / deleted / unmatched），返回 parse 结构加 `deleted_count`。`matched_count` 与 `deleted_count` 均按去重后的记录数计。
 - 解析函数 `_parse_qualification_delete_list(content, filename)`：openpyxl 读 xlsx，标准库 `csv` 读 csv；时间支持 `YYYY-MM-DD`、`YYYY-MM-DD HH:MM`、`YYYY-MM-DD HH:MM:SS`、`/` 分隔及 Excel 日期单元格。
 
 ### 前端
