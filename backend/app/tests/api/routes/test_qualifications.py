@@ -1316,3 +1316,28 @@ def test_preview_qualifications_import_rejects_bad_extension(
         files=files,
     )
     assert r.status_code == 400
+
+
+def test_import_records_row_number(client: TestClient, superuser_token_headers: dict[str, str]) -> None:
+    marker = _unique_marker()
+    signature = f"行号签名{marker}"
+    response = client.post(
+        f"{settings.API_V1_STR}/qualifications/import",
+        headers=superuser_token_headers,
+        files={"file": ("rows.xlsx", _build_xlsx(
+            ["企业名称", "短信签名", "资质级别"],
+            [
+                [f"行号企业A{marker}", signature, "P0"],
+                [f"行号企业B{marker}", signature, "P1"],
+            ],
+        ))},
+    )
+    assert response.status_code == 200, response.text
+    with Session(engine) as session:
+        rows = session.exec(
+            select(QualificationInfo).where(QualificationInfo.sms_signature == signature)
+        ).all()
+    assert {r.enterprise_name: r.import_row_no for r in rows} == {
+        f"行号企业A{marker}": 2,
+        f"行号企业B{marker}": 3,
+    }

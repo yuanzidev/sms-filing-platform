@@ -74,6 +74,7 @@ class QualificationInfo(QualificationInfoBase, table=True):
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     archived: bool = Field(default=False, index=True)
+    import_row_no: int | None = Field(default=None)
 
 
 class QualificationInfoCreate(QualificationInfoBase):

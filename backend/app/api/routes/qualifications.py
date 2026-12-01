@@ -598,6 +598,7 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
         deduped_row_indices: list[int] = []
         imported_at = utcnow()
         for obj, row_idx in zip(objects, data_row_indices, strict=True):
+            obj.import_row_no = row_idx
             key = _qualification_dedup_key(obj)
             if key in seen_keys:
                 skipped_rows.append(row_idx)
@@ -614,6 +615,7 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
                     existing.qualification_levels = obj.qualification_levels
                 existing.created_at = imported_at
                 existing.updated_at = imported_at
+                existing.import_row_no = row_idx
                 session.add(existing)
                 updated_rows.append(row_idx)
                 continue
