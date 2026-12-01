@@ -590,7 +590,7 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
             if existing is not None:
                 kept_levels = existing.qualification_levels
                 for field_name in QualificationInfoBase.model_fields:
-                    if field_name not in ("library", "signature_series_names"):
+                    if field_name not in ("library", "signature_series", "signature_series_names"):
                         setattr(existing, field_name, getattr(obj, field_name))
                 if not obj.qualification_levels:
                     existing.qualification_levels = kept_levels

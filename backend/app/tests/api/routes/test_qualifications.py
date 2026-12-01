@@ -1435,3 +1435,41 @@ def test_import_identity_falls_back_to_enterprise_name_without_cert(
         items = session.exec(select(QualificationInfo).where(QualificationInfo.sms_signature == signature)).all()
     assert len(items) == 1
     assert items[0].responsible_phone == "13900000000"
+
+
+def test_import_overwrite_keeps_derived_signature_series(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """整行覆盖已有记录时保留签名系列派生字段：签名是身份键的一部分，匹配后系列不会变。"""
+    marker = _unique_marker()
+    name, signature = f"系列保留企业{marker}", f"系列保留签名{marker}"
+    series_name = f"替换系-{marker}"
+    endpoint = f"{settings.API_V1_STR}/qualifications/import"
+
+    def upload(phone: str) -> dict:
+        response = client.post(
+            endpoint,
+            headers=superuser_token_headers,
+            files={"file": ("series.xlsx", _build_xlsx(["企业名称", "短信签名", "责任人手机号"], [[name, signature, phone]]))},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert upload("13800000000")["success_count"] == 1
+    rule = client.post(
+        f"{settings.API_V1_STR}/qualifications/series-rules",
+        headers=superuser_token_headers,
+        json={"pattern": signature, "series_name": series_name},
+    )
+    assert rule.status_code == 200, rule.text
+    with Session(engine) as session:
+        item = session.exec(select(QualificationInfo).where(QualificationInfo.sms_signature == signature)).one()
+        assert item.signature_series == series_name
+
+    assert upload("13900000000")["updated_count"] == 1
+    with Session(engine) as session:
+        items = session.exec(select(QualificationInfo).where(QualificationInfo.sms_signature == signature)).all()
+    assert len(items) == 1
+    assert items[0].responsible_phone == "13900000000"
+    assert items[0].signature_series == series_name
+    assert items[0].signature_series_names == [series_name]
