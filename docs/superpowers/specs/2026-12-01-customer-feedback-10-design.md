@@ -32,7 +32,7 @@
 
 ### 后端 `backend/app/api/routes/qualifications.py`
 - `GET /qualifications/delete-template`（import_perm）：xlsx，列为 `短信签名 | 开始时间 | 结束时间`，示例行，填写说明 sheet。
-- `POST /qualifications/import/parse-delete`（write_perm）：接收 `.xlsx` / `.csv`。每行解析为 `(签名, 开始时间, 结束时间)`；结束时间为空表示精确到秒 `[start, start+1s)`，否则为时间段 `[start, end)`。时间按本地时区转 UTC 后匹配 `created_at`，仅匹配 `archived == False`，不限主/备库。
+- `POST /qualifications/import/parse-delete`（write_perm）：接收 `.xlsx` / `.csv`。每行解析为 `(签名, 开始时间, 结束时间)`。结束时间为空时：开始时间只填日期 → 整天 `[start, start+1天)`；填到时分秒 → 精确到秒 `[start, start+1s)`。填写结束时间则为时间段 `[start, end)`，结束时间只填日期时含该日整天。时间按本地时区转 UTC 后匹配 `created_at`，仅匹配 `archived == False`，不限主/备库。
   - 返回：`total`、`matched_count`、`matched: [{row, signature, start, end, records: [{id, enterprise_name, library, created_at}]}]`、`unmatched: [{row, signature, start, end, reason}]`，`reason` 为「签名为空」「时间格式无效」「签名不存在」或「时间不符」。签名为空或时间无法解析的行不参与匹配，直接列入未匹配。
   - CSV 按 UTF-8 读取（容忍 BOM）。
 - `POST /qualifications/import/delete`（write_perm）：同样解析与匹配，软删除（`archived = True`，与现有删除一致，保留外键引用），调用 `log_operation`（module=`qualifications`，action=`import_batch_delete`，detail 含 total / deleted / unmatched），返回 parse 结构加 `deleted_count`。
