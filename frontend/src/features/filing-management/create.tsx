@@ -522,7 +522,13 @@ export function FilingCreatePage() {
           })
           navigate({ to: '/filing-management' })
         },
-        onError: () => toast.error('创建报备任务失败'),
+        onError: (err) => {
+          const detail = (err as { response?: { data?: { detail?: unknown } } })
+            ?.response?.data?.detail
+          toast.error(
+            typeof detail === 'string' && detail ? detail : '创建报备任务失败'
+          )
+        },
       }
     )
   }

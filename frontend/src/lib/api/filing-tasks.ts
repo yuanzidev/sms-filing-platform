@@ -44,7 +44,10 @@ export const getFilingTask = async (id: string): Promise<FilingTask> => {
 export const createFilingTask = async (
   data: CreateFilingTaskRequest
 ): Promise<FilingTask> => {
-  const response = await api.post('/api/v1/filing-tasks', data)
+  // 后端同步生成 Excel 并上传，耗时可能超过全局 10 秒超时；超时会导致前端误报失败而后端已成功。
+  const response = await api.post('/api/v1/filing-tasks', data, {
+    timeout: FILE_DOWNLOAD_TIMEOUT,
+  })
   return response.data
 }
 
