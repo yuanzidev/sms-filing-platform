@@ -254,6 +254,7 @@ def download_qualification_template() -> Any:
         "8. 法人证件类型/号码/地址：选填；运营商报备强依赖时再填",
         "9. 资质级别：选填，可填 P0、P1、P2；多个级别用顿号或逗号分隔。更新已有资质时请保留原行其他字段；填写级别会更新，留空则保留原级别",
         "10. 支持图片的列：单位证件图片、责任人身份证正面/反面、法人身份证正面/反面、签名举证附件、引流号码举证附件、引流链接举证、商标唯一性举证、其他证明图片、经办人现场照片；图片文件建议小于 10MB，支持 PNG、JPEG 格式",
+        "11. 同一单位证件号码 + 短信签名视为同一条资质，重复导入会用新数据整行覆盖（导入时间更新为本次）；证件号码为空时按企业名称匹配",
     ]
     for i, note in enumerate(notes, 2):
         instructions.cell(row=i, column=1, value=note)
@@ -277,7 +278,7 @@ def download_qualification_template() -> Any:
         io.BytesIO(xlsx_bytes),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{quote('资质导入模板_v2.xlsx')}"
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote('资质导入模板_v3.xlsx')}"
         },
     )
 

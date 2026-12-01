@@ -1473,3 +1473,19 @@ def test_import_overwrite_keeps_derived_signature_series(
     assert items[0].responsible_phone == "13900000000"
     assert items[0].signature_series == series_name
     assert items[0].signature_series_names == [series_name]
+
+
+def test_template_v3_notes_describe_levels_and_identity_replace(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    r = client.get(f"{settings.API_V1_STR}/qualifications/template", headers=superuser_token_headers)
+    assert r.status_code == 200
+    assert "v3" in r.headers["content-disposition"]
+    wb = load_workbook(BytesIO(r.content))
+    notes = " ".join(str(c.value) for row in wb["填写说明"].iter_rows() for c in row if c.value)
+    assert "P0、P1、P2" in notes
+    assert "单位证件号码" in notes and "整行覆盖" in notes
