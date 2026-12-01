@@ -1341,3 +1341,33 @@ def test_import_records_row_number(client: TestClient, superuser_token_headers: 
         f"行号企业A{marker}": 2,
         f"行号企业B{marker}": 3,
     }
+
+
+def test_batch_by_signatures_preserves_import_order(client: TestClient, superuser_token_headers: dict[str, str]) -> None:
+    marker = _unique_marker()
+    imported_at = datetime(2026, 10, 10, 8, 0, 0, tzinfo=timezone.utc)
+    sig_a, sig_b = f"顺序甲{marker}", f"顺序乙{marker}"
+    with Session(engine) as session:
+        for name, signature, row_no in (
+            (f"第三行{marker}", sig_b, 4),
+            (f"第一行{marker}", sig_a, 2),
+            (f"第二行{marker}", sig_b, 3),
+            (f"第四行{marker}", sig_a, 5),
+        ):
+            session.add(QualificationInfo(
+                enterprise_name=name,
+                sms_signature=signature,
+                created_at=imported_at,
+                updated_at=imported_at,
+                import_row_no=row_no,
+            ))
+        session.commit()
+
+    r = client.post(
+        f"{settings.API_V1_STR}/qualifications/batch-by-signatures",
+        headers=superuser_token_headers,
+        json={"signatures": [sig_a, sig_b], "import_datetime": "2026-10-10T16:00:00"},
+    )
+    assert r.status_code == 200, r.text
+    names = [item["enterprise_name"] for item in r.json()["matched_qualifications"]]
+    assert names == [f"第一行{marker}", f"第二行{marker}", f"第三行{marker}", f"第四行{marker}"]

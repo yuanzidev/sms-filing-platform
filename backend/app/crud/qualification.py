@@ -173,16 +173,10 @@ def get_qualifications_by_signatures(
         query = query.where(QualificationInfo.business_type == business_type)
     if business_attribute:
         query = query.where(QualificationInfo.business_attribute == business_attribute)
-    results = session.exec(query.order_by(QualificationInfo.created_at.desc())).all()
-    results_by_signature: dict[str, list[QualificationInfo]] = {}
-    for item in results:
-        if item.sms_signature:
-            results_by_signature.setdefault(item.sms_signature, []).append(item)
-    ordered_results = [
-        item
-        for signature in dict.fromkeys(signatures)
-        for item in results_by_signature.get(signature, [])
-    ]
-    matched_sigs = set(results_by_signature)
+    # 按导入顺序返回（同一次导入的记录时间相同，以导入行号定序），不再按签名分组。
+    results = session.exec(
+        query.order_by(QualificationInfo.created_at.asc(), QualificationInfo.import_row_no.asc())
+    ).all()
+    matched_sigs = {item.sms_signature for item in results if item.sms_signature}
     unmatched = [s for s in signatures if s not in matched_sigs]
-    return ordered_results, unmatched
+    return list(results), unmatched
