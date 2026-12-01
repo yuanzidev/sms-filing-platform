@@ -1,6 +1,6 @@
 """Tests for qualifications API: updated field schema."""
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,7 +10,7 @@ from app.api.routes import qualifications as qualifications_routes
 from app.core.config import settings
 from app.core.db import engine
 from app.core.timezone import get_timezone
-from app.models import FilingSubPortUsage, QualificationInfo, User
+from app.models import FilingSubPortUsage, OperationLog, QualificationInfo, User
 
 
 def test_list_qualifications_filter_by_sms_signature(
@@ -1489,3 +1489,82 @@ def test_template_v3_notes_describe_levels_and_identity_replace(
     notes = " ".join(str(c.value) for row in wb["填写说明"].iter_rows() for c in row if c.value)
     assert "P0、P1、P2" in notes
     assert "单位证件号码" in notes and "整行覆盖" in notes
+
+
+def _seed_import_delete_targets(marker: str) -> None:
+    imported_at = datetime(2026, 5, 1, 2, 0, 0, tzinfo=timezone.utc)  # 本地 10:00:00
+    with Session(engine) as session:
+        for name, signature, created in (
+            (f"删除命中{marker}", f"删除签名甲{marker}", imported_at),
+            (f"删除他日{marker}", f"删除签名乙{marker}", imported_at - timedelta(days=1)),
+        ):
+            session.add(QualificationInfo(
+                enterprise_name=name, sms_signature=signature, created_at=created, updated_at=created,
+            ))
+        session.commit()
+
+
+def test_import_delete_template_has_signature_and_time_columns(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    r = client.get(f"{settings.API_V1_STR}/qualifications/delete-template", headers=superuser_token_headers)
+    assert r.status_code == 200
+    ws = load_workbook(BytesIO(r.content)).active
+    assert [c.value for c in ws[1]] == ["短信签名", "开始时间", "结束时间"]
+
+
+def test_parse_delete_list_reports_matched_and_unmatched_with_reasons(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    marker = _unique_marker()
+    _seed_import_delete_targets(marker)
+    lines = [
+        "签名,开始时间,结束时间",
+        f"删除签名甲{marker},2026-05-01 10:00:00,",
+        f"删除签名乙{marker},2026-05-01,2026-05-02",
+        f"不存在{marker},2026-05-01,",
+        ",2026-05-01,",
+    ]
+    content = ("\ufeff" + "\n".join(lines)).encode("utf-8")
+    r = client.post(
+        f"{settings.API_V1_STR}/qualifications/import/parse-delete",
+        headers=superuser_token_headers,
+        files={"file": ("delete.csv", content)},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total"] == 4
+    assert body["matched_count"] == 1
+    assert body["matched"][0]["records"][0]["enterprise_name"] == f"删除命中{marker}"
+    assert [u["reason"] for u in body["unmatched"]] == ["时间不符", "签名不存在", "签名为空"]
+
+
+def test_delete_by_import_archives_records_and_logs(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    marker = _unique_marker()
+    _seed_import_delete_targets(marker)
+    r = client.post(
+        f"{settings.API_V1_STR}/qualifications/import/delete",
+        headers=superuser_token_headers,
+        files={"file": ("delete.xlsx", _build_xlsx(
+            ["签名", "开始时间"], [[f"删除签名甲{marker}", "2026-05-01"]],
+        ))},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted_count"] == 1
+    with Session(engine) as session:
+        item = session.exec(
+            select(QualificationInfo).where(QualificationInfo.sms_signature == f"删除签名甲{marker}")
+        ).one()
+        assert item.archived is True
+        log = session.exec(
+            select(OperationLog).where(OperationLog.action == "import_batch_delete")
+            .order_by(OperationLog.created_at.desc())  # type: ignore[attr-defined]
+        ).first()
+        assert log is not None
+        assert "删除 1 条" in (log.detail or "")

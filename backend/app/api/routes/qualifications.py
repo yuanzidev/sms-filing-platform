@@ -1,5 +1,6 @@
 """Qualification info management routes."""
 
+import csv
 import io
 import re
 import uuid
@@ -1101,6 +1102,36 @@ def create_qualification_endpoint(
     return result
 
 
+@router.get("/delete-template", dependencies=[import_perm])
+def download_qualification_delete_template() -> Any:
+    from openpyxl.styles import Font
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "批量删除清单"
+    ws.append(list(_DELETE_HEADERS))
+    ws.append(["示例签名", "2026-01-01 10:30:25", ""])
+    ws.append(["示例签名", "2026-01-01", "2026-03-31"])
+
+    notes = wb.create_sheet("填写说明")
+    notes.cell(row=1, column=1, value="资质批量删除说明").font = Font(bold=True, size=14)
+    for i, note in enumerate([
+        "1. 短信签名：必填，需与资质中的签名完全一致",
+        "2. 开始时间：必填，资质的导入时间。可只填日期（2026-01-01）或精确到秒（2026-01-01 10:30:25）",
+        "3. 结束时间：选填。留空表示匹配开始时间当天（只填日期）或该秒（填到时分秒）；填写后匹配时间段，结束日只填日期时含当天",
+        "4. 上传后先预览匹配结果，确认后才会删除；删除为归档，不影响历史报备文件",
+    ], 2):
+        notes.cell(row=i, column=1, value=note)
+
+    output = io.BytesIO()
+    wb.save(output)
+    return StreamingResponse(
+        io.BytesIO(output.getvalue()),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote('资质批量删除模板.xlsx')}"},
+    )
+
+
 @router.get("/{id}", dependencies=[read_perm], response_model=QualificationInfoPublic)
 def read_qualification(*, session: SessionDep, id: uuid.UUID) -> Any:
     db_obj = get_qualification(session=session, id=id)
@@ -1179,3 +1210,173 @@ def delete_qualification_endpoint(
         target=target,
     )
     return Message(message="资质信息删除成功")
+
+
+_DELETE_HEADERS = ("短信签名", "开始时间", "结束时间")
+
+
+def _delete_cell_text(value: Any) -> str:
+    if isinstance(value, datetime):
+        if value.time() == time.min:
+            return value.date().isoformat()
+        return value.isoformat(sep=" ")
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value).strip() if value is not None else ""
+
+
+def _parse_qualification_delete_rows(content: bytes, filename: str) -> list[tuple[int, str, str, str]]:
+    """解析批量删除清单，返回 (行号, 签名, 开始时间, 结束时间)，跳过空行。"""
+    lower = filename.lower()
+    if lower.endswith(".csv"):
+        raw_rows = list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
+    elif lower.endswith(".xlsx"):
+        try:
+            wb = load_workbook(io.BytesIO(content))
+        except Exception:
+            raise HTTPException(status_code=400, detail="无法解析 Excel 文件，请检查文件格式")
+        raw_rows = [list(row) for row in wb.active.iter_rows(values_only=True)]
+    else:
+        raise HTTPException(status_code=400, detail="仅支持 .xlsx 或 .csv 文件")
+    if not raw_rows:
+        raise HTTPException(status_code=400, detail="文件为空")
+
+    cells = [[_delete_cell_text(c) for c in row] for row in raw_rows]
+    col = {name: cells[0].index(name) for name in _DELETE_HEADERS if name in cells[0]}
+    has_header = bool(col)
+    for offset, name in enumerate(_DELETE_HEADERS):
+        col.setdefault(name, offset)
+
+    def pick(row: list[str], name: str) -> str:
+        idx = col[name]
+        return row[idx] if idx < len(row) else ""
+
+    rows: list[tuple[int, str, str, str]] = []
+    body = cells[1:] if has_header else cells
+    for row_idx, row in enumerate(body, start=2 if has_header else 1):
+        if not any(row):
+            continue
+        rows.append((row_idx, pick(row, "短信签名"), pick(row, "开始时间"), pick(row, "结束时间")))
+    return rows
+
+
+def _parse_delete_time(text: str) -> tuple[datetime, bool] | None:
+    """解析本地时间文本，返回 (datetime, 是否带时分)。"""
+    normalized = text.replace("/", "-").strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(normalized, fmt), True
+        except ValueError:
+            continue
+    try:
+        return datetime.strptime(normalized, "%Y-%m-%d"), False
+    except ValueError:
+        return None
+
+
+def _resolve_delete_window(start_text: str, end_text: str) -> tuple[datetime, datetime] | None:
+    """把开始/结束文本转为 UTC 窗口 [start, end)；结束为空时按开始精度取整秒或整天。"""
+    start = _parse_delete_time(start_text)
+    if start is None:
+        return None
+    local_tz = get_timezone()  # type: ignore[no-untyped-call]
+    start_at, start_has_time = start
+    start_utc = start_at.replace(tzinfo=start_at.tzinfo or local_tz).astimezone(timezone.utc)
+    if not end_text:
+        span = timedelta(seconds=1) if start_has_time else timedelta(days=1)
+        return start_utc, start_utc + span
+    end = _parse_delete_time(end_text)
+    if end is None:
+        return None
+    end_at, end_has_time = end
+    end_utc = end_at.replace(tzinfo=end_at.tzinfo or local_tz).astimezone(timezone.utc)
+    if not end_has_time:
+        end_utc += timedelta(days=1)
+    return start_utc, end_utc
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _match_delete_rows(
+    session: SessionDep, rows: list[tuple[int, str, str, str]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[QualificationInfo]]:
+    matched: list[dict[str, Any]] = []
+    unmatched: list[dict[str, Any]] = []
+    targets: list[QualificationInfo] = []
+    for row_idx, signature, start_text, end_text in rows:
+        entry = {"row": row_idx, "signature": signature, "start": start_text or None, "end": end_text or None}
+        if not signature:
+            unmatched.append({**entry, "reason": "签名为空"})
+            continue
+        window = _resolve_delete_window(start_text, end_text)
+        if window is None:
+            unmatched.append({**entry, "reason": "时间格式无效"})
+            continue
+        start_utc, end_utc = window
+        existing = session.exec(
+            select(QualificationInfo).where(
+                QualificationInfo.sms_signature == signature,
+                QualificationInfo.archived == False,  # noqa: E712
+            )
+        ).all()
+        hits = [q for q in existing if start_utc <= _as_utc(q.created_at) < end_utc]
+        if not existing:
+            unmatched.append({**entry, "reason": "签名不存在"})
+        elif not hits:
+            unmatched.append({**entry, "reason": "时间不符"})
+        else:
+            targets.extend(hits)
+            matched.append({
+                **entry,
+                "records": [
+                    {
+                        "id": str(q.id),
+                        "enterprise_name": q.enterprise_name,
+                        "library": q.library,
+                        "created_at": q.created_at,
+                    }
+                    for q in hits
+                ],
+            })
+    return matched, unmatched, targets
+
+
+@router.post("/import/parse-delete", dependencies=[write_perm])
+def parse_qualification_delete_list(*, session: SessionDep, file: UploadFile = File(...)) -> Any:
+    rows = _parse_qualification_delete_rows(file.file.read(), file.filename or "")
+    matched, unmatched, _targets = _match_delete_rows(session, rows)
+    return {
+        "total": len(rows),
+        "matched_count": sum(len(m["records"]) for m in matched),
+        "matched": matched,
+        "unmatched": unmatched,
+    }
+
+
+@router.post("/import/delete", dependencies=[write_perm])
+def delete_qualifications_by_import(
+    *, session: SessionDep, file: UploadFile = File(...), current_user: CurrentUser, request: Request
+) -> Any:
+    rows = _parse_qualification_delete_rows(file.file.read(), file.filename or "")
+    matched, unmatched, targets = _match_delete_rows(session, rows)
+    for db_obj in targets:
+        delete_qualification(session=session, db_obj=db_obj)
+    deleted_count = len(targets)
+    log_operation(
+        session=session,
+        user=current_user,
+        user_ip=request.client.host if request.client else "",
+        module="qualifications",
+        action="import_batch_delete",
+        target="导入删除清单",
+        detail=f"共 {len(rows)} 行，删除 {deleted_count} 条，未匹配 {len(unmatched)} 条",
+    )
+    return {
+        "total": len(rows),
+        "matched_count": deleted_count,
+        "matched": matched,
+        "unmatched": unmatched,
+        "deleted_count": deleted_count,
+    }
