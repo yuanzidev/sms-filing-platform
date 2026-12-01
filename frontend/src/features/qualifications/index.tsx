@@ -62,6 +62,7 @@ import { Search } from '@/components/search'
 import { ActionIconButton } from '@/components/shared/action-icon-button'
 import { DataTable } from '@/components/shared/data-table/data-table'
 import { ImportDialog } from '@/components/shared/import-dialog'
+import { ImportDeleteDialog } from './components/import-delete-dialog'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { QualificationDetailDialog } from './components/qualification-detail-dialog'
 import { QualificationDialog } from './components/qualification-dialog'
@@ -78,6 +79,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
   const [levelsToSet, setLevelsToSet] = useState<('P0' | 'P1' | 'P2')[]>([])
   const [toDelete, setToDelete] = useState<QualificationInfo | undefined>()
   const [importDialogOpen, setImportDialogOpen] = useState(false)
+  const [importDeleteOpen, setImportDeleteOpen] = useState(false)
   const [rulesOpen, setRulesOpen] = useState(false)
   const [cleanupBefore, setCleanupBefore] = useState('')
   const [cleanupReported, setCleanupReported] = useState<'all' | 'yes' | 'no'>('all')
@@ -445,6 +447,12 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
                 删除 ({selectedCount})
               </Button>
             )}
+            {has('qualification:write') && (
+              <Button variant='outline' onClick={() => setImportDeleteOpen(true)}>
+                <Trash2 className='mr-2 h-4 w-4' />
+                导入删除
+              </Button>
+            )}
             <Button
               variant='outline'
               onClick={() =>
@@ -728,6 +736,14 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
         onImport={(file) => importQualifications(file, library)}
         onPreview={previewQualificationsImport}
         onDownloadErrorReport={downloadQualificationImportErrorReport}
+        onSuccess={() =>
+          queryClient.invalidateQueries({ queryKey: ['qualifications'] })
+        }
+      />
+
+      <ImportDeleteDialog
+        open={importDeleteOpen}
+        onOpenChange={setImportDeleteOpen}
         onSuccess={() =>
           queryClient.invalidateQueries({ queryKey: ['qualifications'] })
         }

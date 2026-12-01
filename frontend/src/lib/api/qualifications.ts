@@ -107,6 +107,72 @@ export const downloadQualificationTemplate = async (): Promise<void> => {
   window.URL.revokeObjectURL(url)
 }
 
+export interface ImportDeleteRecord {
+  id: string
+  enterprise_name: string
+  library: string
+  created_at: string
+}
+
+export interface ImportDeleteMatchedRow {
+  row: number
+  signature: string
+  start: string | null
+  end: string | null
+  records: ImportDeleteRecord[]
+}
+
+export interface ImportDeleteUnmatchedRow {
+  row: number
+  signature: string
+  start: string | null
+  end: string | null
+  reason: string
+}
+
+export interface ImportDeleteResult {
+  total: number
+  matched_count: number
+  matched: ImportDeleteMatchedRow[]
+  unmatched: ImportDeleteUnmatchedRow[]
+  deleted_count?: number
+}
+
+export const parseQualificationDeleteList = async (
+  file: File
+): Promise<ImportDeleteResult> => {
+  const form = new FormData()
+  form.append('file', file)
+  const response = await api.post(
+    '/api/v1/qualifications/import/parse-delete',
+    form
+  )
+  return response.data
+}
+
+export const deleteQualificationsByImport = async (
+  file: File
+): Promise<ImportDeleteResult> => {
+  const form = new FormData()
+  form.append('file', file)
+  const response = await api.post('/api/v1/qualifications/import/delete', form)
+  return response.data
+}
+
+export const downloadQualificationDeleteTemplate = async (): Promise<void> => {
+  const response = await api.get('/api/v1/qualifications/delete-template', {
+    responseType: 'blob',
+  })
+  const url = window.URL.createObjectURL(new Blob([response.data]))
+  const link = document.createElement('a')
+  link.href = url
+  link.setAttribute('download', '资质批量删除模板.xlsx')
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.URL.revokeObjectURL(url)
+}
+
 export interface ImportErrorItem {
   row: number
   field: string
