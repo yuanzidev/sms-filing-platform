@@ -215,6 +215,24 @@ export function QualificationDetailDialog({
                   <FieldRow label='引流长链' value={d.diversion_long_link} />
                   <FieldRow label='链接类型' value={d.link_type} />
                 </Section>
+
+                <Section title='5G / Chatbot 信息'>
+                  <FieldRow
+                    label='是否包含Chatbot注册'
+                    value={d.has_chatbot_registration}
+                  />
+                  <FieldRow
+                    label='Chatbot描述信息'
+                    value={d.chatbot_description}
+                  />
+                  <FieldRow
+                    label='Chatbot分类'
+                    value={d.chatbot_category}
+                  />
+                  {d.promotion_note && (
+                    <FieldRow label='划转留痕' value={d.promotion_note} />
+                  )}
+                </Section>
               </div>
 
               <div>

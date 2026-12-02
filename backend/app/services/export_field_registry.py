@@ -79,6 +79,9 @@ REGISTRY: list[ExportField] = [
     ExportField("handler_cert_type", "经办人证件类型", "qualification", "资质信息"),
     ExportField("handler_cert_number", "经办人证件号码", "qualification", "资质信息"),
     ExportField("handler_address", "经办人证件地址", "qualification", "资质信息"),
+    ExportField("has_chatbot_registration", "是否包含Chatbot注册", "qualification", "资质信息"),
+    ExportField("chatbot_description", "Chatbot描述信息", "qualification", "资质信息"),
+    ExportField("chatbot_category", "Chatbot分类", "qualification", "资质信息"),
 
     # ── 引流信息（来源 qualification） ──
     ExportField("diversion_number", "引流号码", "qualification", "引流信息"),

@@ -17,6 +17,7 @@ import {
   classifySignatures,
   deleteQualification,
   downloadQualificationImportErrorReport,
+  downloadQualificationImportReconcileReport,
   downloadQualificationTemplate,
   getQualifications,
   importQualifications,
@@ -62,6 +63,7 @@ import { DataTable } from '@/components/shared/data-table/data-table'
 import { ImportDialog } from '@/components/shared/import-dialog'
 import { ImportDeleteDialog } from './components/import-delete-dialog'
 import { ThemeSwitch } from '@/components/theme-switch'
+import { BackupBatchesDialog } from './components/backup-batches-dialog'
 import { QualificationDetailDialog } from './components/qualification-detail-dialog'
 import { QualificationDialog } from './components/qualification-dialog'
 import { SignatureLevelsDialog } from './components/signature-levels-dialog'
@@ -85,6 +87,8 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
   const [cleanupIds, setCleanupIds] = useState<string[]>([])
   const [promotionIds, setPromotionIds] = useState<string[]>([])
   const [manualPromotionOpen, setManualPromotionOpen] = useState(false)
+  const [backupBatchesOpen, setBackupBatchesOpen] = useState(false)
+  const [backupStatusFilter, setBackupStatusFilter] = useState<'all' | 'pending' | 'promoted'>('all')
   const [rulePattern, setRulePattern] = useState('')
   const [ruleSeries, setRuleSeries] = useState('')
   const [batchSignatures, setBatchSignatures] = useState('')
@@ -202,13 +206,26 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
   })
   const { has } = usePermissions()
 
+  const effectiveBackupStatus = library === 'backup' ? backupStatusFilter : undefined
   const { data, isLoading } = useQuery({
     queryKey: [
       'qualifications',
-      { page, page_size: pageSize, library, ...appliedFilters },
+      {
+        page,
+        page_size: pageSize,
+        library,
+        backup_status: effectiveBackupStatus,
+        ...appliedFilters,
+      },
     ],
     queryFn: () =>
-      getQualifications({ page, page_size: pageSize, library, ...appliedFilters }),
+      getQualifications({
+        page,
+        page_size: pageSize,
+        library,
+        backup_status: effectiveBackupStatus,
+        ...appliedFilters,
+      }),
   })
 
   const handleSearch = () => {
@@ -242,6 +259,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
       business_attribute: '',
     })
     setAppliedFilters({})
+    setBackupStatusFilter('all')
     setSignatureMode('contains')
     setPage(1)
     setRowSelection({})
@@ -258,7 +276,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
     onError: () => toast.error('资质信息删除失败'),
   })
 
-  const qualifications = data?.data ?? []
+  const qualifications = useMemo(() => data?.data ?? [], [data?.data])
   const total = data?.total ?? 0
 
   const selectedIds = useMemo(
@@ -269,6 +287,14 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
     [rowSelection]
   )
   const selectedCount = selectedIds.length
+  const selectedBackupIds = useMemo(
+    () =>
+      selectedIds.filter((id) => {
+        const row = qualifications.find((item) => item.id === id)
+        return row?.library === 'backup'
+      }),
+    [selectedIds, qualifications]
+  )
 
   const batchDeleteMutation = useMutation({
     mutationFn: (ids: string[]) => batchDeleteQualifications(ids),
@@ -306,6 +332,29 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
       },
       { accessorKey: 'signature_series_names', header: '签名系列', cell: ({ getValue }) => (getValue() as string[]).join('、') || '-' },
       { accessorKey: 'qualification_levels', header: '资质级别', cell: ({ getValue }) => (getValue() as string[]).join('、') || '-' },
+      ...(library === 'backup'
+        ? [
+            {
+              id: 'promotion_status',
+              header: '划转状态',
+              cell: ({ row }: { row: { original: QualificationInfo } }) => {
+                const item = row.original
+                if (item.library === 'primary' && item.promoted_from_library === 'backup') {
+                  return (
+                    <span className='inline-block rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs whitespace-nowrap text-emerald-700'>
+                      {item.promotion_note || '已划入主库'}
+                    </span>
+                  )
+                }
+                return (
+                  <span className='inline-block rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs whitespace-nowrap text-amber-700'>
+                    留在备用库
+                  </span>
+                )
+              },
+            },
+          ]
+        : []),
       {
         accessorKey: 'created_at',
         header: '创建时间',
@@ -350,7 +399,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
         ),
       },
     ],
-    [has]
+    [has, library]
   )
 
   return (
@@ -368,10 +417,17 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
           <div>
             <h2 className='text-2xl font-bold tracking-tight'>{library === 'backup' ? '备用资质库' : '资质管理'}</h2>
             <p className='text-muted-foreground'>
-              {library === 'backup' ? '上传待审核资料；全称和明确规范简称自动划入主库，其余可人工确认' : '查看和管理已划入主库的资质；签名资质级别可在上方统一管理'}
+              {library === 'backup'
+                ? '导入数据统一先留在备用库并生成批次，次日（T+1）自动将规范资质划入主库并保留划转痕迹'
+                : '查看和管理已划入主库的资质；签名资质级别可在上方统一管理'}
             </p>
           </div>
-          <div className='flex space-x-2'>
+          <div className='flex flex-wrap gap-2'>
+            {library === 'backup' && (
+              <Button variant='outline' onClick={() => setBackupBatchesOpen(true)}>
+                划转批次明细
+              </Button>
+            )}
             {library === 'backup' && has('qualification:write') && <Button variant='outline' onClick={async () => {
               try {
                 const result = await promoteEligibleBackupQualifications({ dry_run: true })
@@ -417,8 +473,8 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
                 </Button>
               </>
             )}
-            {library === 'backup' && has('qualification:write') && selectedCount > 0 && (
-              <Button variant='outline' onClick={() => setManualPromotionOpen(true)}>人工确认划入 ({selectedCount})</Button>
+            {library === 'backup' && has('qualification:write') && selectedBackupIds.length > 0 && (
+              <Button variant='outline' onClick={() => setManualPromotionOpen(true)}>人工确认划入 ({selectedBackupIds.length})</Button>
             )}
             {has('qualification:write') && selectedCount > 0 && (
               <Button
@@ -454,6 +510,24 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
         {/* Filters */}
         <div className='border-border/80 bg-card mt-4 mb-4 flex flex-wrap items-end gap-3 rounded-lg border p-4 shadow-sm shadow-slate-950/5'>
           {library === 'backup' && <>
+            <div className='flex flex-col gap-1'>
+              <label className='text-muted-foreground text-sm'>划转状态</label>
+              <Select
+                value={backupStatusFilter}
+                onValueChange={(value: 'all' | 'pending' | 'promoted') => {
+                  setBackupStatusFilter(value)
+                  setPage(1)
+                  setRowSelection({})
+                }}
+              >
+                <SelectTrigger className='w-36'><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='all'>全部（含留痕）</SelectItem>
+                  <SelectItem value='pending'>留在备用库</SelectItem>
+                  <SelectItem value='promoted'>已划入主库</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <div className='flex flex-col gap-1'><label className='text-muted-foreground text-sm'>归档早于此入库日期</label><Input type='date' className='w-40' value={cleanupBefore} onChange={(e) => setCleanupBefore(e.target.value)} /></div>
             <div className='flex flex-col gap-1'><label className='text-muted-foreground text-sm'>归档报备状态</label>
               <Select value={cleanupReported} onValueChange={(value: 'all' | 'yes' | 'no') => setCleanupReported(value)}>
@@ -686,13 +760,15 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
       <AlertDialog open={manualPromotionOpen} onOpenChange={setManualPromotionOpen}>
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>人工确认划入主库</AlertDialogTitle>
-            <AlertDialogDescription>请确认已人工核验所选 {selectedCount} 条资质的签名真实性、特定性和唯一性。划入后可用于主库报备。</AlertDialogDescription>
+            <AlertDialogDescription>请确认已人工核验所选 {selectedBackupIds.length} 条资质的签名真实性、特定性和唯一性。划入后可用于主库报备，并在备用库保留划转痕迹。</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction disabled={manualPromote.isPending} onClick={() => manualPromote.mutate(selectedIds)}>确认已核验并划入</AlertDialogAction>
+            <AlertDialogAction disabled={manualPromote.isPending} onClick={() => manualPromote.mutate(selectedBackupIds)}>确认已核验并划入</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <BackupBatchesDialog open={backupBatchesOpen} onOpenChange={setBackupBatchesOpen} />
 
       <ImportDialog
         open={importDialogOpen}
@@ -700,11 +776,13 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
         title='资质信息'
         onDownloadTemplate={downloadQualificationTemplate}
         onImport={(file) => importQualifications(file, library)}
-        onPreview={previewQualificationsImport}
+        onPreview={(file) => previewQualificationsImport(file, library)}
         onDownloadErrorReport={downloadQualificationImportErrorReport}
-        onSuccess={() =>
+        onDownloadReconcileReport={downloadQualificationImportReconcileReport}
+        onSuccess={() => {
           queryClient.invalidateQueries({ queryKey: ['qualifications'] })
-        }
+          queryClient.invalidateQueries({ queryKey: ['backup-import-batches'] })
+        }}
       />
 
       <ImportDeleteDialog

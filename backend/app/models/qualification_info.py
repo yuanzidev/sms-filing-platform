@@ -67,6 +67,11 @@ class QualificationInfoBase(SQLModel):
     diversion_long_link: str | None = Field(default=None, max_length=1000)
     link_type: str | None = Field(default=None, max_length=50)
 
+    # 5G / Chatbot 信息
+    has_chatbot_registration: bool | None = Field(default=None)
+    chatbot_description: str | None = Field(default=None)
+    chatbot_category: str | None = Field(default=None, max_length=200)
+
 
 class QualificationInfo(QualificationInfoBase, table=True):
     __tablename__ = "qualification_info"
@@ -75,6 +80,10 @@ class QualificationInfo(QualificationInfoBase, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
     archived: bool = Field(default=False, index=True)
     import_row_no: int | None = Field(default=None)
+    source_batch_id: uuid.UUID | None = Field(default=None, index=True)
+    promoted_from_library: str | None = Field(default=None, max_length=20, index=True)
+    promoted_at: datetime | None = Field(default=None)
+    promotion_note: str | None = Field(default=None, max_length=200)
 
 
 class QualificationInfoCreate(QualificationInfoBase):
@@ -120,12 +129,20 @@ class QualificationInfoUpdate(SQLModel):
     diversion_short_link: str | None = None
     diversion_long_link: str | None = None
     link_type: str | None = None
+    has_chatbot_registration: bool | None = None
+    chatbot_description: str | None = None
+    chatbot_category: str | None = None
 
 
 class QualificationInfoPublic(QualificationInfoBase):
     id: uuid.UUID
     created_at: datetime
     updated_at: datetime
+    import_row_no: int | None = None
+    source_batch_id: uuid.UUID | None = None
+    promoted_from_library: str | None = None
+    promoted_at: datetime | None = None
+    promotion_note: str | None = None
 
 
 class QualificationInfosPublic(SQLModel):

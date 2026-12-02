@@ -351,8 +351,9 @@ def test_backup_create_auto_promotes_only_clear_company_names(
     client: TestClient, superuser_token_headers: dict[str, str]
 ) -> None:
     marker = _unique_marker()
+    # 11.0：导入备用库不再即时划转，全部留在备用库等待 T+1 或人工划转。
     for signature, source, expected in (
-        (f"上海富友电子商务{marker}", "企业简称", "primary"),
+        (f"上海富友电子商务{marker}", "企业简称", "backup"),
         (f"上海富友{marker}", "企业简称", "backup"),
         (f"上海富友电子商务{marker}", "商标", "backup"),
     ):
@@ -443,17 +444,18 @@ def test_backup_import_promotes_clear_names_and_keeps_ambiguous_names(
         response = client.post(url, headers=superuser_token_headers, files={"file": ("资质.xlsx", content)}, data={"library": "backup"})
         assert response.status_code == 200, response.text
         assert response.json()["success_count"] == expected_count
-        assert response.json()["auto_promoted_count"] == (1 if expected_count else 0)
+        # 11.0：导入即入备用库，不做即时划转。
+        assert response.json()["auto_promoted_count"] == 0
     with Session(engine) as session:
         records = session.exec(select(QualificationInfo).where(QualificationInfo.enterprise_name == enterprise)).all()
         assert len(records) == 2
         assert {item.sms_signature: item.library for item in records} == {
-            f"上海富友电子商务{marker}": "primary",
+            f"上海富友电子商务{marker}": "backup",
             f"上海富友{marker}": "backup",
         }
 
 
-def test_backup_edit_promotes_when_signature_becomes_clear(
+def test_backup_edit_does_not_auto_promote(
     client: TestClient, superuser_token_headers: dict[str, str]
 ) -> None:
     marker = _unique_marker()
@@ -469,7 +471,7 @@ def test_backup_edit_promotes_when_signature_becomes_clear(
         json={"sms_signature": f"上海富友电子商务{marker}"},
     )
     assert updated.status_code == 200, updated.text
-    assert updated.json()["library"] == "primary"
+    assert updated.json()["library"] == "backup"
 
 
 def test_auto_promotion_does_not_create_duplicate_primary_records(
@@ -1085,28 +1087,33 @@ def test_template_column_order_matches_new_spec(
     wb = load_workbook(BytesIO(r.content))
     ws = wb.active
     headers = [c.value for c in ws[1]]
-    # 经办人手机号由端口管理维护，资质模板中后续列前移一位。
+    # 11.0：经办人手机号回归资质模板（经办人证件号码之后）。
     assert headers[11] == "经办人姓名", f"col12 应为「经办人姓名」，实际：{headers[11]}"
-    assert "经办人手机号" not in headers
-    assert headers[16] == "法人姓名"
-    assert headers[20] == "法人身份证正面"
-    assert headers[21] == "法人身份证反面"
-    assert headers[35] == "引流短链"
-    assert headers[36] == "引流长链"
-    assert headers[37] == "商标唯一性举证"
-    assert headers[38] == "其他证明图片"
-    assert headers[43] == "签名举证附件"
-    assert headers[44] == "引流号码举证附件"
-    assert headers[45] == "引流链接举证"
+    assert headers[14] == "经办人手机号"
+    assert headers[17] == "法人姓名"
+    assert headers[21] == "法人身份证正面"
+    assert headers[22] == "法人身份证反面"
+    assert headers[36] == "引流短链"
+    assert headers[37] == "引流长链"
+    assert headers[38] == "商标唯一性举证"
+    assert headers[39] == "其他证明图片"
+    assert headers[44] == "签名举证附件"
+    assert headers[45] == "引流号码举证附件"
+    assert headers[46] == "引流链接举证"
     # 旧名不应存在
     assert "链接地址" not in headers
     assert "经办人身份证正面" not in headers
     assert "经办人身份证反面" not in headers
     assert "引流举证附件" not in headers
+    # 11.0 新增 Chatbot 三列（APP/平台名称之后、资质级别之前）
+    assert headers[47] == "APP/平台名称"
+    assert headers[48] == "是否包含Chatbot注册"
+    assert headers[49] == "Chatbot描述信息"
+    assert headers[50] == "Chatbot分类"
     # 总列数
-    assert len([h for h in headers if h]) == 48
+    assert len([h for h in headers if h]) == 52
     assert headers[-1] == "资质级别"
-    assert ws.cell(row=2, column=48).value == "P0、P2"
+    assert ws.cell(row=2, column=52).value == "P0、P2"
 
 
 def test_import_accepts_renamed_link_address_header(
@@ -1690,11 +1697,12 @@ def test_template_v3_notes_describe_levels_and_identity_replace(
 
     r = client.get(f"{settings.API_V1_STR}/qualifications/template", headers=superuser_token_headers)
     assert r.status_code == 200
-    assert "v3" in r.headers["content-disposition"]
+    assert "v4" in r.headers["content-disposition"]
     wb = load_workbook(BytesIO(r.content))
     notes = " ".join(str(c.value) for row in wb["填写说明"].iter_rows() for c in row if c.value)
     assert "P0、P1、P2" in notes
     assert "单位证件号码" in notes and "整行覆盖" in notes
+    assert "次日" in notes and "备用" in notes
 
 
 def _seed_import_delete_targets(marker: str) -> None:
@@ -1850,3 +1858,231 @@ def test_parse_delete_list_rejects_non_utf8_csv(client: TestClient, superuser_to
     )
     assert r.status_code == 400
     assert "UTF-8" in r.json()["detail"]
+
+
+def test_import_chatbot_fields_and_handler_phone_case_insensitive(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    marker = _unique_marker()
+    content = _build_xlsx(
+        [
+            "企业名称",
+            "单位证件号码",
+            "短信签名",
+            "经办人手机号",
+            "是否包含chatbot注册",
+            "Chatbot 描述信息",
+            "Chatbot 分类",
+        ],
+        [
+            [
+                f"联通5G企业{marker}有限公司",
+                f"9111{marker}",
+                f"联通5G签名{marker}",
+                "13911112222",
+                "是",
+                "5G消息客服机器人",
+                "信息传输、软件和信息技术服务业",
+            ],
+        ],
+    )
+    r = client.post(
+        f"{settings.API_V1_STR}/qualifications/import",
+        headers=superuser_token_headers,
+        files={"file": ("chatbot.xlsx", content)},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["success_count"] == 1
+    assert body["unrecognized_headers"] == []
+    qual_id = body["row_results"][0]["qualification_id"]
+    detail = client.get(
+        f"{settings.API_V1_STR}/qualifications/{qual_id}",
+        headers=superuser_token_headers,
+    ).json()
+    assert detail["handler_phone"] == "13911112222"
+    assert detail["has_chatbot_registration"] is True
+    assert detail["chatbot_description"] == "5G消息客服机器人"
+    assert detail["chatbot_category"] == "信息传输、软件和信息技术服务业"
+
+
+def test_import_preserves_same_signature_with_different_responsible_or_template(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    marker = _unique_marker()
+    cert = f"9132{marker}"
+    enterprise = f"菜鸟裹裹测试{marker}有限公司"
+    sig = f"菜鸟裹裹{marker}"
+    content = _build_xlsx(
+        ["企业名称", "单位证件号码", "责任人姓名", "责任人证件号码", "短信签名", "签名类型/来源", "短信模板内容", "引流短链"],
+        [
+            [enterprise, cert, "郑小贞", "350181198202011569", sig, "简称", "", ""],
+            [enterprise, cert, "郑小贞", "350181198202011569", sig, "简称", "您的订单已到，点击 cainiao.com/ 查看", "cainiao.com/"],
+            [enterprise, cert, "史博豪", "420682200309142034", sig, "简称", "", ""],
+            # 完全重复行（与第 2 行相同 7 元组）才应跳过
+            [enterprise, cert, "郑小贞", "350181198202011569", sig, "全称", "", ""],
+        ],
+    )
+
+    preview = client.post(
+        f"{settings.API_V1_STR}/qualifications/import/preview",
+        headers=superuser_token_headers,
+        files={"file": ("multi.xlsx", content)},
+        data={"library": "backup"},
+    )
+    assert preview.status_code == 200, preview.text
+    p_data = preview.json()
+    assert p_data["summary"] == {
+        "total_rows": 4,
+        "will_insert_count": 3,
+        "will_update_count": 0,
+        "will_skip_count": 1,
+        "error_count": 0,
+        "unique_signature_count": 1,
+    }
+    assert [row["action"] for row in p_data["row_results"]] == ["insert", "insert", "insert", "skip"]
+
+    imported = client.post(
+        f"{settings.API_V1_STR}/qualifications/import",
+        headers=superuser_token_headers,
+        files={"file": ("multi.xlsx", content)},
+        data={"library": "backup"},
+    )
+    assert imported.status_code == 200, imported.text
+    i_data = imported.json()
+    assert i_data["success_count"] == 3
+    assert i_data["skipped_count"] == 1
+    assert i_data["skipped_rows"] == [5]
+    assert [row["action"] for row in i_data["row_results"]] == ["inserted", "inserted", "inserted", "skipped"]
+
+    # 下载核对明细表
+    report = client.post(
+        f"{settings.API_V1_STR}/qualifications/import/reconcile-report",
+        headers=superuser_token_headers,
+        json={"rows": i_data["row_results"]},
+    )
+    assert report.status_code == 200
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    ws = load_workbook(BytesIO(report.content)).active
+    assert ws.max_row == 5  # header + 4 rows
+    assert ws.cell(row=5, column=5).value == "重复跳过"
+
+
+def test_backup_t1_delayed_promotion_trace_and_batch_detail(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    from app.models import BackupImportBatch
+    from app.services.backup_promoter import run_due_backup_promotions
+
+    marker = _unique_marker()
+    enterprise = f"延迟划转测试{marker}有限公司"
+    clear_sig = f"延迟划转测试{marker}"
+    ambiguous_sig = f"延迟简称{marker}"
+    content = _build_xlsx(
+        ["企业名称", "短信签名", "签名类型/来源"],
+        [
+            [enterprise, clear_sig, "企业简称"],
+            [enterprise, ambiguous_sig, "企业简称"],
+        ],
+    )
+
+    imported = client.post(
+        f"{settings.API_V1_STR}/qualifications/import",
+        headers=superuser_token_headers,
+        files={"file": ("batch_t1.xlsx", content)},
+        data={"library": "backup"},
+    )
+    assert imported.status_code == 200, imported.text
+    body = imported.json()
+    assert body["success_count"] == 2
+    assert body["auto_promoted_count"] == 0
+    batch_id = body["batch_id"]
+    assert batch_id
+
+    # 当天执行 T+1 任务不应提前划转
+    with Session(engine) as session:
+        same_day = run_due_backup_promotions(session, now=datetime.now(timezone.utc))
+        assert same_day["promoted"] == 0
+
+    # 模拟次日执行 T+1 自动划转
+    tomorrow = datetime.now(timezone.utc) + timedelta(days=1, hours=1)
+    with Session(engine) as session:
+        result = run_due_backup_promotions(session, now=tomorrow)
+        assert result["promoted"] >= 1
+        batch = session.get(BackupImportBatch, uuid.UUID(batch_id))
+        assert batch is not None
+        assert batch.status == "completed"
+        assert batch.promoted_count == 1
+        assert batch.remained_count == 1
+
+    # 备用库视图默认（all）保留两条记录痕迹，且可按 pending / promoted 筛选
+    all_backup = client.get(
+        f"{settings.API_V1_STR}/qualifications",
+        headers=superuser_token_headers,
+        params={"library": "backup", "enterprise_name": enterprise},
+    ).json()
+    assert all_backup["total"] == 2
+    promoted_row = next(r for r in all_backup["data"] if r["sms_signature"] == clear_sig)
+    assert promoted_row["library"] == "primary"
+    assert promoted_row["promoted_from_library"] == "backup"
+    assert "自动划入主库" in (promoted_row["promotion_note"] or "")
+
+    pending_backup = client.get(
+        f"{settings.API_V1_STR}/qualifications",
+        headers=superuser_token_headers,
+        params={"library": "backup", "backup_status": "pending", "enterprise_name": enterprise},
+    ).json()
+    assert pending_backup["total"] == 1
+    assert pending_backup["data"][0]["sms_signature"] == ambiguous_sig
+
+    promoted_only = client.get(
+        f"{settings.API_V1_STR}/qualifications",
+        headers=superuser_token_headers,
+        params={"library": "backup", "backup_status": "promoted", "enterprise_name": enterprise},
+    ).json()
+    assert promoted_only["total"] == 1
+    assert promoted_only["data"][0]["sms_signature"] == clear_sig
+
+    # 报备按签名查备用库时，不应包含已划入主库的记录
+    batch_lookup = client.post(
+        f"{settings.API_V1_STR}/qualifications/batch-by-signatures",
+        headers=superuser_token_headers,
+        json={"signatures": [clear_sig, ambiguous_sig], "library": "backup"},
+    ).json()
+    assert [q["sms_signature"] for q in batch_lookup["matched_qualifications"]] == [ambiguous_sig]
+    assert batch_lookup["unmatched_signatures"] == [clear_sig]
+
+    # 批次列表与批次详情、导出 Excel
+    batches_resp = client.get(
+        f"{settings.API_V1_STR}/qualifications/backup-batches",
+        headers=superuser_token_headers,
+    )
+    assert batches_resp.status_code == 200
+    assert any(b["id"] == batch_id for b in batches_resp.json()["data"])
+
+    detail_resp = client.get(
+        f"{settings.API_V1_STR}/qualifications/backup-batches/{batch_id}",
+        headers=superuser_token_headers,
+    )
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["batch"]["promoted_count"] == 1
+    assert detail["batch"]["remained_count"] == 1
+    outcomes = {item["sms_signature"]: item["outcome"] for item in detail["items"]}
+    assert outcomes == {clear_sig: "promoted", ambiguous_sig: "remained"}
+
+    export_resp = client.get(
+        f"{settings.API_V1_STR}/qualifications/backup-batches/{batch_id}/export",
+        headers=superuser_token_headers,
+    )
+    assert export_resp.status_code == 200
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    ws = load_workbook(BytesIO(export_resp.content)).active
+    assert ws.max_row == 3
+

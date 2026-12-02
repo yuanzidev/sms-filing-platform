@@ -61,6 +61,16 @@ export interface QualificationInfo {
   diversion_short_link: string | null
   diversion_long_link: string | null
   link_type: string | null
+  // 5G / Chatbot 信息
+  has_chatbot_registration: boolean | null
+  chatbot_description: string | null
+  chatbot_category: string | null
+  // 备用库导入批次与划转留痕
+  import_row_no?: number | null
+  source_batch_id?: string | null
+  promoted_from_library?: string | null
+  promoted_at?: string | null
+  promotion_note?: string | null
   created_at: string
   updated_at: string
 }

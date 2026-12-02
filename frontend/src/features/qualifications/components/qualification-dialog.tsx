@@ -68,6 +68,7 @@ const PANEL_KEYS = [
   'signature_template',
   'business',
   'diversion',
+  'chatbot',
   'images',
 ] as const
 
@@ -98,6 +99,7 @@ const formSchema = z.object({
   handler_name: z.string().optional(),
   handler_cert_type: z.string().optional(),
   handler_cert_number: z.string().optional(),
+  handler_phone: z.string().optional(),
   handler_address: z.string().optional(),
   sms_signature: z.string().optional(),
   signature_type: z.string().optional(),
@@ -119,6 +121,9 @@ const formSchema = z.object({
   link_address: z.string().optional(),
   diversion_long_link: z.string().optional(),
   link_type: z.string().optional(),
+  has_chatbot_registration: z.string().optional(),
+  chatbot_description: z.string().optional(),
+  chatbot_category: z.string().optional(),
 })
 
 type FormData = z.infer<typeof formSchema>
@@ -182,6 +187,7 @@ export function QualificationDialog({
         signature_verified,
         is_gateway_signature,
         template_has_variable,
+        has_chatbot_registration,
         ...rest
       } = data
       const apiData: Partial<QualificationInfo> = {
@@ -190,11 +196,12 @@ export function QualificationDialog({
         signature_verified: strToBool(signature_verified),
         is_gateway_signature: strToBool(is_gateway_signature),
         template_has_variable: strToBool(template_has_variable),
+        has_chatbot_registration: strToBool(has_chatbot_registration),
       }
       return createQualification(apiData)
     },
     onSuccess: async (result) => {
-      toast.success(result.library === 'primary' && library === 'backup' ? '资质创建成功，已自动划入主库' : '资质创建成功')
+      toast.success('资质创建成功')
       // Upload images after record is created
       const id = result.id
       if (Object.keys(imageFiles).length > 0) {
@@ -228,6 +235,7 @@ export function QualificationDialog({
         signature_verified,
         is_gateway_signature,
         template_has_variable,
+        has_chatbot_registration,
         ...rest
       } = data
       const apiData: Partial<QualificationInfo> = {
@@ -235,11 +243,12 @@ export function QualificationDialog({
         signature_verified: strToBool(signature_verified),
         is_gateway_signature: strToBool(is_gateway_signature),
         template_has_variable: strToBool(template_has_variable),
+        has_chatbot_registration: strToBool(has_chatbot_registration),
       }
       return updateQualification(id, apiData)
     },
-    onSuccess: async (result, variables) => {
-      toast.success(result.library === 'primary' && library === 'backup' ? '资质更新成功，已自动划入主库' : '资质更新成功')
+    onSuccess: async (_result, variables) => {
+      toast.success('资质更新成功')
       if (Object.keys(imageFiles).length > 0) {
         setUploading(true)
         for (const [fieldKey, file] of Object.entries(imageFiles)) {
@@ -343,6 +352,7 @@ export function QualificationDialog({
         handler_name: qualification.handler_name || '',
         handler_cert_type: qualification.handler_cert_type || '',
         handler_cert_number: qualification.handler_cert_number || '',
+        handler_phone: qualification.handler_phone || '',
         handler_address: qualification.handler_address || '',
         sms_signature: qualification.sms_signature || '',
         signature_type: qualification.signature_type || '',
@@ -367,6 +377,9 @@ export function QualificationDialog({
         link_address: qualification.link_address || '',
         diversion_long_link: qualification.diversion_long_link || '',
         link_type: qualification.link_type || '',
+        has_chatbot_registration: boolToStr(qualification.has_chatbot_registration),
+        chatbot_description: qualification.chatbot_description || '',
+        chatbot_category: qualification.chatbot_category || '',
       }
     : {
         enterprise_name: '',
@@ -385,6 +398,7 @@ export function QualificationDialog({
         handler_name: '',
         handler_cert_type: '',
         handler_cert_number: '',
+        handler_phone: '',
         handler_address: '',
         sms_signature: '',
         signature_type: '',
@@ -406,6 +420,9 @@ export function QualificationDialog({
         link_address: '',
         diversion_long_link: '',
         link_type: '',
+        has_chatbot_registration: '',
+        chatbot_description: '',
+        chatbot_category: '',
       }
 
   const form = useForm<FormData>({
@@ -757,6 +774,23 @@ export function QualificationDialog({
                         <FormControl>
                           <Input
                             placeholder='经办人证件号'
+                            {...field}
+                            value={field.value || ''}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='handler_phone'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>手机号</FormLabel>
+                        <FormControl>
+                          <Input
+                            placeholder='经办人手机号'
                             {...field}
                             value={field.value || ''}
                           />
@@ -1136,6 +1170,70 @@ export function QualificationDialog({
                         <FormControl>
                           <Input
                             placeholder='链接类型'
+                            {...field}
+                            value={field.value || ''}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+              </Panel>
+
+              {/* ── 5G / Chatbot 信息 ─────────────────────────── */}
+              <Panel panelKey='chatbot' title='5G / Chatbot 信息'>
+                <div className='grid grid-cols-2 gap-4'>
+                  <FormField
+                    control={form.control}
+                    name='has_chatbot_registration'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>是否包含Chatbot注册</FormLabel>
+                        <Select
+                          onValueChange={field.onChange}
+                          value={field.value || ''}
+                        >
+                          <FormControl>
+                            <SelectTrigger>
+                              <SelectValue placeholder='请选择' />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            <SelectItem value='true'>是</SelectItem>
+                            <SelectItem value='false'>否</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='chatbot_category'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Chatbot分类</FormLabel>
+                        <FormControl>
+                          <Input
+                            placeholder='如：信息传输、软件和信息技术服务业'
+                            {...field}
+                            value={field.value || ''}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='chatbot_description'
+                    render={({ field }) => (
+                      <FormItem className='col-span-2'>
+                        <FormLabel>Chatbot描述信息</FormLabel>
+                        <FormControl>
+                          <Input
+                            placeholder='Chatbot 描述信息'
                             {...field}
                             value={field.value || ''}
                           />

@@ -16,6 +16,8 @@ export const getQualifications = async (params?: {
   sms_signature_mode?: 'contains' | 'exact'
   diversion_info?: string
   library?: 'primary' | 'backup'
+  backup_status?: 'all' | 'pending' | 'promoted'
+  source_batch_id?: string
   signature_series?: string
   qualification_level?: 'P0' | 'P1' | 'P2'
   business_type?: string
@@ -150,7 +152,7 @@ export const downloadQualificationTemplate = async (): Promise<void> => {
   const url = window.URL.createObjectURL(new Blob([response.data]))
   const link = document.createElement('a')
   link.href = url
-  link.setAttribute('download', '资质导入模板_v3.xlsx')
+  link.setAttribute('download', '资质导入模板_v4.xlsx')
   document.body.appendChild(link)
   link.click()
   link.remove()
@@ -231,16 +233,39 @@ export interface ImportErrorItem {
   suggestion: string
 }
 
+export interface ImportRowResult {
+  row: number
+  enterprise_name: string
+  sms_signature: string
+  responsible_name: string
+  action: 'insert' | 'update' | 'skip' | 'inserted' | 'updated' | 'skipped' | 'error'
+  reason: string
+  qualification_id?: string | null
+}
+
+export interface ImportPreviewSummary {
+  total_rows: number
+  will_insert_count: number
+  will_update_count: number
+  will_skip_count: number
+  error_count: number
+  unique_signature_count: number
+}
+
 export interface ImportResult {
   total: number
   success_count: number
   updated_count?: number
   error_count: number
   errors: ImportErrorItem[]
+  message?: string
+  batch_id?: string
+  batch_no?: string
   skipped_count?: number
   skipped_rows?: number[]
   warnings?: string[]
   unrecognized_headers?: string[]
+  row_results?: ImportRowResult[]
 }
 
 export interface ImportPreviewResult {
@@ -248,6 +273,8 @@ export interface ImportPreviewResult {
   rows: Record<string, string | null>[]
   unrecognized_headers: string[]
   total_data_rows: number
+  summary?: ImportPreviewSummary
+  row_results?: ImportRowResult[]
 }
 
 // 导入/预览需上传完整 Excel（可能含大量图片，几十 MB），10 秒全局超时不够，单独放宽
@@ -267,10 +294,12 @@ export const importQualifications = async (
 }
 
 export const previewQualificationsImport = async (
-  file: File
+  file: File,
+  library: 'primary' | 'backup' = 'primary'
 ): Promise<ImportPreviewResult> => {
   const formData = new FormData()
   formData.append('file', file)
+  formData.append('library', library)
   const response = await api.post(
     '/api/v1/qualifications/import/preview',
     formData,
@@ -279,6 +308,26 @@ export const previewQualificationsImport = async (
     }
   )
   return response.data
+}
+
+export const downloadQualificationImportReconcileReport = async (
+  rows: ImportRowResult[]
+): Promise<void> => {
+  const response = await api.post(
+    '/api/v1/qualifications/import/reconcile-report',
+    { rows },
+    {
+      responseType: 'blob',
+    }
+  )
+  const url = window.URL.createObjectURL(new Blob([response.data]))
+  const link = document.createElement('a')
+  link.href = url
+  link.setAttribute('download', '导入核对明细表.xlsx')
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.URL.revokeObjectURL(url)
 }
 
 export const downloadQualificationImportErrorReport = async (
@@ -348,3 +397,74 @@ export const promoteEligibleBackupQualifications = async (body: { dry_run: boole
 
 export const promoteBackupQualificationsManually = async (ids: string[]): Promise<{ count: number; ids: string[] }> =>
   (await api.post('/api/v1/qualifications/backup-promote/manual', { ids })).data
+
+export interface BackupImportBatch {
+  id: string
+  batch_no: string
+  filename: string
+  imported_by_name: string
+  imported_at: string
+  scheduled_promote_at: string
+  promoted_at: string | null
+  status: 'pending' | 'completed'
+  total_count: number
+  new_count: number
+  updated_count: number
+  skipped_count: number
+  promoted_count: number
+  remained_count: number
+}
+
+export interface BackupImportBatchesResponse {
+  data: BackupImportBatch[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface BackupPromotionItem {
+  qualification_id: string
+  import_row_no: number | null
+  enterprise_name: string
+  sms_signature: string | null
+  responsible_name: string | null
+  library: string
+  outcome: 'pending' | 'promoted' | 'remained'
+  reason: string
+  promoted_at: string | null
+  promotion_note: string | null
+}
+
+export interface BackupImportBatchDetail {
+  batch: BackupImportBatch
+  items: BackupPromotionItem[]
+}
+
+export const getBackupImportBatches = async (params?: {
+  page?: number
+  page_size?: number
+}): Promise<BackupImportBatchesResponse> =>
+  (await api.get('/api/v1/qualifications/backup-batches', { params })).data
+
+export const getBackupImportBatchDetail = async (
+  batchId: string
+): Promise<BackupImportBatchDetail> =>
+  (await api.get(`/api/v1/qualifications/backup-batches/${batchId}`)).data
+
+export const exportBackupImportBatchDetail = async (
+  batchId: string,
+  batchNo: string
+): Promise<void> => {
+  const response = await api.get(
+    `/api/v1/qualifications/backup-batches/${batchId}/export`,
+    { responseType: 'blob' }
+  )
+  const url = window.URL.createObjectURL(new Blob([response.data]))
+  const link = document.createElement('a')
+  link.href = url
+  link.setAttribute('download', `备用库划转明细_${batchNo}.xlsx`)
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.URL.revokeObjectURL(url)
+}

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from sqlmodel import Session, col, func, or_, select
+from sqlmodel import Session, and_, col, func, or_, select
 
 from app.models import (
     GlobalSignatureLevel,
@@ -13,7 +13,6 @@ from app.models import (
     QualificationInfoUpdate,
     SignatureSeriesRule,
 )
-from app.services.qualification_compliance import auto_compliance_reason
 
 
 def matching_series_names(
@@ -28,8 +27,25 @@ def matching_series_names(
     return list(dict.fromkeys(rule.series_name for rule in matches))
 
 
-def qualification_signature_key(item: QualificationInfo) -> tuple[str, str]:
-    return (item.cert_number or "").strip() or item.enterprise_name.strip(), (item.sms_signature or "").strip()
+def qualification_signature_key(
+    item: QualificationInfo,
+) -> tuple[str, str, str, str, str, str, str]:
+    """同一条资质的判定键：证件号/企业名 + 签名 + 责任人 + 模板 + 引流信息。"""
+    entity_key = (item.cert_number or "").strip() or (item.enterprise_name or "").strip()
+    responsible_key = (
+        (item.responsible_cert_number or "").strip()
+        or (item.responsible_name or "").strip()
+    )
+    short_link = (item.diversion_short_link or item.link_address or "").strip()
+    return (
+        entity_key,
+        (item.sms_signature or "").strip(),
+        responsible_key,
+        (item.sms_template_content or "").strip(),
+        (item.diversion_number or "").strip(),
+        short_link,
+        (item.diversion_long_link or "").strip(),
+    )
 
 
 def apply_managed_signature_levels(session: Session, item: QualificationInfo) -> None:
@@ -67,12 +83,35 @@ def list_qualifications(
     sms_signature_mode: Literal["contains", "exact"] = "contains",
     diversion_info: str | None = None,
     library: Literal["primary", "backup"] = "primary",
+    backup_status: Literal["all", "pending", "promoted"] = "all",
+    source_batch_id: uuid.UUID | None = None,
     signature_series: str | None = None,
     qualification_level: Literal["P0", "P1", "P2"] | None = None,
     business_type: str | None = None,
     business_attribute: str | None = None,
 ) -> tuple[list[QualificationInfo], int]:
-    query = select(QualificationInfo).where(QualificationInfo.library == library, QualificationInfo.archived == False)  # noqa: E712
+    query = select(QualificationInfo).where(QualificationInfo.archived == False)  # noqa: E712
+    if library == "primary":
+        query = query.where(QualificationInfo.library == "primary")
+    elif backup_status == "pending":
+        query = query.where(QualificationInfo.library == "backup")
+    elif backup_status == "promoted":
+        query = query.where(
+            QualificationInfo.library == "primary",
+            QualificationInfo.promoted_from_library == "backup",
+        )
+    else:
+        query = query.where(
+            or_(
+                QualificationInfo.library == "backup",
+                and_(
+                    QualificationInfo.library == "primary",
+                    QualificationInfo.promoted_from_library == "backup",
+                ),
+            )
+        )
+    if source_batch_id is not None:
+        query = query.where(QualificationInfo.source_batch_id == source_batch_id)
 
     if enterprise_name:
         query = query.where(QualificationInfo.enterprise_name.contains(enterprise_name))
@@ -127,10 +166,6 @@ def create_qualification(
     *, session: Session, create: QualificationInfoCreate
 ) -> QualificationInfo:
     db_obj = QualificationInfo.model_validate(create)
-    if db_obj.library == "backup" and auto_compliance_reason(
-        db_obj.sms_signature, db_obj.enterprise_name, db_obj.signature_type
-    ):
-        db_obj.library = "primary"
     db_obj.signature_series_names = matching_series_names(session, db_obj.sms_signature)
     db_obj.signature_series = db_obj.signature_series_names[0] if db_obj.signature_series_names else None
     apply_managed_signature_levels(session, db_obj)
@@ -145,10 +180,6 @@ def update_qualification(
 ) -> QualificationInfo:
     data = update.model_dump(exclude_unset=True)
     db_obj.sqlmodel_update(data)
-    if db_obj.library == "backup" and auto_compliance_reason(
-        db_obj.sms_signature, db_obj.enterprise_name, db_obj.signature_type
-    ):
-        db_obj.library = "primary"
     db_obj.signature_series_names = matching_series_names(session, db_obj.sms_signature)
     db_obj.signature_series = db_obj.signature_series_names[0] if db_obj.signature_series_names else None
     apply_managed_signature_levels(session, db_obj)

@@ -1,6 +1,7 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useMemo } from 'react'
 import { Upload, Download } from 'lucide-react'
 import { toast } from 'sonner'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -21,6 +22,25 @@ export interface ImportErrorItem {
   suggestion: string
 }
 
+export interface ImportRowResult {
+  row: number
+  enterprise_name: string
+  sms_signature: string
+  responsible_name: string
+  action: 'insert' | 'update' | 'skip' | 'inserted' | 'updated' | 'skipped' | 'error'
+  reason: string
+  qualification_id?: string | null
+}
+
+export interface ImportPreviewSummary {
+  total_rows: number
+  will_insert_count: number
+  will_update_count: number
+  will_skip_count: number
+  error_count: number
+  unique_signature_count: number
+}
+
 export interface ImportResult {
   total: number
   success_count: number
@@ -28,10 +48,13 @@ export interface ImportResult {
   error_count: number
   errors: ImportErrorItem[]
   message?: string
+  batch_id?: string
+  batch_no?: string
   skipped_count?: number
   skipped_rows?: number[]
   warnings?: string[]
   unrecognized_headers?: string[]
+  row_results?: ImportRowResult[]
 }
 
 export interface ImportPreviewResult {
@@ -39,6 +62,8 @@ export interface ImportPreviewResult {
   rows: Record<string, string | null>[]
   unrecognized_headers: string[]
   total_data_rows: number
+  summary?: ImportPreviewSummary
+  row_results?: ImportRowResult[]
 }
 
 interface ImportDialogProps {
@@ -50,6 +75,7 @@ interface ImportDialogProps {
   onPreview?: (file: File) => Promise<ImportPreviewResult>
   onSuccess: () => void
   onDownloadErrorReport?: (errors: ImportErrorItem[]) => Promise<void>
+  onDownloadReconcileReport?: (rows: ImportRowResult[]) => Promise<void>
   allowOverwrite?: boolean
 }
 
@@ -100,6 +126,19 @@ function getImportErrorDetail(err: unknown, fallback: string) {
   return String(detail)
 }
 
+const ACTION_BADGE: Record<
+  ImportRowResult['action'],
+  { label: string; className: string }
+> = {
+  insert: { label: '预计新增', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  inserted: { label: '已新增', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  update: { label: '预计覆盖', className: 'bg-blue-50 text-blue-700 border-blue-200' },
+  updated: { label: '已覆盖', className: 'bg-blue-50 text-blue-700 border-blue-200' },
+  skip: { label: '重复跳过', className: 'bg-amber-50 text-amber-700 border-amber-200' },
+  skipped: { label: '重复跳过', className: 'bg-amber-50 text-amber-700 border-amber-200' },
+  error: { label: '校验失败', className: 'bg-red-50 text-red-700 border-red-200' },
+}
+
 export function ImportDialog({
   open,
   onOpenChange,
@@ -109,6 +148,7 @@ export function ImportDialog({
   onPreview,
   onSuccess,
   onDownloadErrorReport,
+  onDownloadReconcileReport,
   allowOverwrite = false,
 }: ImportDialogProps) {
   const [file, setFile] = useState<File | null>(null)
@@ -117,11 +157,11 @@ export function ImportDialog({
   const [error, setError] = useState<string | null>(null)
   const [importErrors, setImportErrors] = useState<ImportErrorItem[]>([])
   const [unrecognizedHeaders, setUnrecognizedHeaders] = useState<string[]>([])
-  const [previewData, setPreviewData] = useState<ImportPreviewResult | null>(
-    null
-  )
+  const [previewData, setPreviewData] = useState<ImportPreviewResult | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
+  const [importResult, setImportResult] = useState<ImportResult | null>(null)
+  const [rowFilter, setRowFilter] = useState<'all' | 'insert' | 'update' | 'skip' | 'error'>('all')
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -133,6 +173,8 @@ export function ImportDialog({
       setUnrecognizedHeaders([])
       setPreviewData(null)
       setPreviewError(null)
+      setImportResult(null)
+      setRowFilter('all')
     }
   }, [open])
 
@@ -141,6 +183,8 @@ export function ImportDialog({
     setPreviewLoading(true)
     setPreviewError(null)
     setPreviewData(null)
+    setImportResult(null)
+    setRowFilter('all')
     try {
       const result = await onPreview(file)
       setPreviewData(result)
@@ -158,14 +202,24 @@ export function ImportDialog({
     setError(null)
     setImportErrors([])
     setUnrecognizedHeaders([])
+    setImportResult(null)
     try {
       const result = await onImport(file, overwrite)
       setUnrecognizedHeaders(result.unrecognized_headers ?? [])
-      if (result.errors && result.errors.length > 0) {
+      const hasErrors = result.errors && result.errors.length > 0
+      if (hasErrors) {
         setImportErrors(result.errors)
         toast.error(
           `导入完成：新增 ${result.success_count} 条，更新 ${result.updated_count ?? 0} 条，失败 ${result.error_count} 条，跳过 ${result.skipped_count ?? 0} 条`
         )
+        if (result.row_results && result.row_results.length > 0) {
+          setImportResult(result)
+          setPreviewData(null)
+          setRowFilter('all')
+          if (result.success_count > 0 || (result.updated_count ?? 0) > 0) {
+            onSuccess()
+          }
+        }
       } else {
         const skippedCount = result.skipped_count ?? 0
         toast.success(
@@ -173,12 +227,18 @@ export function ImportDialog({
             (result.updated_count
               ? `导入成功，新增 ${result.success_count} 条，更新 ${result.updated_count} 条，重复跳过 ${skippedCount} 条`
               : skippedCount > 0
-              ? `导入成功，新增 ${result.success_count} 条，重复跳过 ${skippedCount} 条`
-              : '导入成功')
+                ? `导入成功，新增 ${result.success_count} 条，重复跳过 ${skippedCount} 条`
+                : '导入成功')
         )
-        onOpenChange(false)
-        setFile(null)
         onSuccess()
+        if (result.row_results && result.row_results.length > 0) {
+          setImportResult(result)
+          setPreviewData(null)
+          setRowFilter('all')
+        } else {
+          onOpenChange(false)
+          setFile(null)
+        }
       }
     } catch (err) {
       setError(getImportErrorDetail(err, '导入失败，请检查文件格式和数据'))
@@ -196,11 +256,11 @@ export function ImportDialog({
       setUnrecognizedHeaders([])
       setPreviewData(null)
       setPreviewError(null)
+      setImportResult(null)
+      setRowFilter('all')
     }
   }
 
-  // 预览行按表头顺序排列：后端返回 rows 的字段顺序与文件列顺序一致，
-  // 取未识别表头之外的列标题与行值一一对应
   const previewColumns = previewData
     ? (previewData.headers ?? []).filter(
         (h) => h && !(previewData.unrecognized_headers ?? []).includes(h)
@@ -209,6 +269,22 @@ export function ImportDialog({
   const previewRowValues = previewData
     ? (previewData.rows ?? []).map((row) => Object.values(row))
     : []
+
+  const activeRowResults = useMemo(
+    () => importResult?.row_results ?? previewData?.row_results ?? [],
+    [importResult, previewData]
+  )
+  const filteredRowResults = useMemo(() => {
+    if (rowFilter === 'all') return activeRowResults
+    return activeRowResults.filter((item) => {
+      if (rowFilter === 'insert') return item.action === 'insert' || item.action === 'inserted'
+      if (rowFilter === 'update') return item.action === 'update' || item.action === 'updated'
+      if (rowFilter === 'skip') return item.action === 'skip' || item.action === 'skipped'
+      return item.action === 'error'
+    })
+  }, [activeRowResults, rowFilter])
+
+  const isWideDialog = !!(previewData?.summary || importResult?.row_results?.length)
 
   const handleDownloadErrorReport = async () => {
     if (!onDownloadErrorReport || importErrors.length === 0) return
@@ -219,9 +295,18 @@ export function ImportDialog({
     }
   }
 
+  const handleDownloadReconcile = async () => {
+    if (!onDownloadReconcileReport || activeRowResults.length === 0) return
+    try {
+      await onDownloadReconcileReport(activeRowResults)
+    } catch {
+      toast.error('核对明细表下载失败')
+    }
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className={cn('max-h-[90vh] overflow-y-auto', isWideDialog && 'sm:max-w-3xl')}>
         <DialogHeader>
           <DialogTitle>导入{title}</DialogTitle>
           <DialogDescription>
@@ -238,8 +323,8 @@ export function ImportDialog({
         </DialogHeader>
 
         <div className='space-y-4'>
-          <div className='rounded-lg border-2 border-dashed p-6 text-center'>
-            <Upload className='text-muted-foreground mx-auto h-8 w-8' />
+          <div className='rounded-lg border-2 border-dashed p-5 text-center'>
+            <Upload className='text-muted-foreground mx-auto h-7 w-7' />
             <p className='text-muted-foreground mt-2 text-sm'>
               选择 Excel 文件（.xlsx 或 .xls），单文件不超过 500MB
             </p>
@@ -288,14 +373,171 @@ export function ImportDialog({
           {unrecognizedHeaders.length > 0 && (
             <div className='rounded-md bg-amber-50 p-3 text-sm text-amber-700'>
               以下表头未被识别，导入时将被忽略：
-              <span className='font-medium'>
-                {' '}
-                {unrecognizedHeaders.join('、')}
-              </span>
+              <span className='font-medium'> {unrecognizedHeaders.join('、')}</span>
             </div>
           )}
 
-          {previewData && (
+          {previewData?.summary && (
+            <div className='space-y-3 rounded-lg border p-3'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <h4 className='text-sm font-medium'>导入前核对预估</h4>
+                <div className='flex items-center gap-2'>
+                  {onDownloadReconcileReport && activeRowResults.length > 0 && (
+                    <Button variant='outline' size='sm' onClick={handleDownloadReconcile}>
+                      <Download className='mr-1 h-3.5 w-3.5' />
+                      导出预检明细
+                    </Button>
+                  )}
+                  <Button
+                    variant='ghost'
+                    size='sm'
+                    onClick={() => {
+                      setPreviewData(null)
+                      setPreviewError(null)
+                    }}
+                  >
+                    收起预览
+                  </Button>
+                </div>
+              </div>
+              <div className='grid grid-cols-3 gap-2 text-xs sm:grid-cols-6'>
+                <div className='bg-muted/50 rounded p-2'>
+                  <div className='text-muted-foreground'>源表有效行</div>
+                  <div className='text-base font-semibold'>{previewData.summary.total_rows}</div>
+                </div>
+                <div className='rounded bg-emerald-50 p-2 text-emerald-700'>
+                  <div>预计新增</div>
+                  <div className='text-base font-semibold'>{previewData.summary.will_insert_count}</div>
+                </div>
+                <div className='rounded bg-blue-50 p-2 text-blue-700'>
+                  <div>预计覆盖</div>
+                  <div className='text-base font-semibold'>{previewData.summary.will_update_count}</div>
+                </div>
+                <div className='rounded bg-amber-50 p-2 text-amber-700'>
+                  <div>重复跳过</div>
+                  <div className='text-base font-semibold'>{previewData.summary.will_skip_count}</div>
+                </div>
+                <div className='rounded bg-red-50 p-2 text-red-700'>
+                  <div>校验失败</div>
+                  <div className='text-base font-semibold'>{previewData.summary.error_count}</div>
+                </div>
+                <div className='bg-muted/50 rounded p-2'>
+                  <div className='text-muted-foreground'>涉及签名数</div>
+                  <div className='text-base font-semibold'>{previewData.summary.unique_signature_count}</div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {importResult && (
+            <div className='space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/40 p-3'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <div>
+                  <h4 className='text-sm font-semibold text-emerald-800'>
+                    导入核对结果{importResult.batch_no ? `（批次 ${importResult.batch_no}）` : ''}
+                  </h4>
+                  {importResult.message && (
+                    <p className='text-muted-foreground mt-0.5 text-xs'>{importResult.message}</p>
+                  )}
+                </div>
+                {onDownloadReconcileReport && activeRowResults.length > 0 && (
+                  <Button variant='outline' size='sm' onClick={handleDownloadReconcile}>
+                    <Download className='mr-1 h-3.5 w-3.5' />
+                    下载核对明细表
+                  </Button>
+                )}
+              </div>
+              <div className='grid grid-cols-4 gap-2 text-xs'>
+                <div className='rounded bg-white/80 p-2'>
+                  <div className='text-muted-foreground'>已新增</div>
+                  <div className='text-base font-semibold text-emerald-700'>{importResult.success_count}</div>
+                </div>
+                <div className='rounded bg-white/80 p-2'>
+                  <div className='text-muted-foreground'>已覆盖</div>
+                  <div className='text-base font-semibold text-blue-700'>{importResult.updated_count ?? 0}</div>
+                </div>
+                <div className='rounded bg-white/80 p-2'>
+                  <div className='text-muted-foreground'>重复跳过</div>
+                  <div className='text-base font-semibold text-amber-700'>{importResult.skipped_count ?? 0}</div>
+                </div>
+                <div className='rounded bg-white/80 p-2'>
+                  <div className='text-muted-foreground'>校验失败</div>
+                  <div className='text-base font-semibold text-red-700'>{importResult.error_count}</div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeRowResults.length > 0 && (
+            <div className='space-y-2'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <span className='text-sm font-medium'>
+                  逐行核对明细（显示 {filteredRowResults.length} / {activeRowResults.length} 行）
+                </span>
+                <div className='flex flex-wrap gap-1'>
+                  {(
+                    [
+                      ['all', '全部'],
+                      ['insert', '新增'],
+                      ['update', '覆盖'],
+                      ['skip', '跳过'],
+                      ['error', '失败'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <Button
+                      key={key}
+                      type='button'
+                      size='sm'
+                      variant={rowFilter === key ? 'default' : 'outline'}
+                      className='h-7 px-2.5 text-xs'
+                      onClick={() => setRowFilter(key)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              <div className='max-h-60 overflow-auto rounded border'>
+                <table className='w-full text-xs'>
+                  <thead className='bg-muted sticky top-0'>
+                    <tr>
+                      <th className='p-1.5 text-left whitespace-nowrap'>源行号</th>
+                      <th className='p-1.5 text-left whitespace-nowrap'>企业名称</th>
+                      <th className='p-1.5 text-left whitespace-nowrap'>短信签名</th>
+                      <th className='p-1.5 text-left whitespace-nowrap'>责任人</th>
+                      <th className='p-1.5 text-left whitespace-nowrap'>处理结果</th>
+                      <th className='p-1.5 text-left whitespace-nowrap'>说明</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredRowResults.map((item) => {
+                      const badge = ACTION_BADGE[item.action]
+                      return (
+                        <tr key={item.row} className='border-t'>
+                          <td className='p-1.5 whitespace-nowrap'>{item.row}</td>
+                          <td className='max-w-[160px] truncate p-1.5' title={item.enterprise_name}>
+                            {item.enterprise_name || '-'}
+                          </td>
+                          <td className='max-w-[120px] truncate p-1.5' title={item.sms_signature}>
+                            {item.sms_signature || '-'}
+                          </td>
+                          <td className='p-1.5 whitespace-nowrap'>{item.responsible_name || '-'}</td>
+                          <td className='p-1.5 whitespace-nowrap'>
+                            <span className={cn('inline-block rounded border px-1.5 py-0.5 text-[11px]', badge.className)}>
+                              {badge.label}
+                            </span>
+                          </td>
+                          <td className='p-1.5 text-muted-foreground'>{item.reason}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {previewData && !previewData.summary && (
             <div className='space-y-2'>
               <div className='flex items-center justify-between'>
                 <h4 className='text-sm font-medium'>
@@ -389,25 +631,31 @@ export function ImportDialog({
         </div>
 
         <DialogFooter>
-          <Button
-            variant='outline'
-            onClick={() => onOpenChange(false)}
-            disabled={loading}
-          >
-            取消
-          </Button>
-          {onPreview && (
-            <Button
-              variant='outline'
-              onClick={handlePreview}
-              disabled={!file || loading}
-            >
-              {previewLoading ? '预览中...' : '预览数据'}
-            </Button>
+          {importResult ? (
+            <Button onClick={() => onOpenChange(false)}>完成关闭</Button>
+          ) : (
+            <>
+              <Button
+                variant='outline'
+                onClick={() => onOpenChange(false)}
+                disabled={loading}
+              >
+                取消
+              </Button>
+              {onPreview && (
+                <Button
+                  variant='outline'
+                  onClick={handlePreview}
+                  disabled={!file || loading}
+                >
+                  {previewLoading ? '预检中...' : '预览核对'}
+                </Button>
+              )}
+              <Button onClick={handleImport} disabled={!file || loading}>
+                {loading ? '导入中...' : '确认导入'}
+              </Button>
+            </>
           )}
-          <Button onClick={handleImport} disabled={!file || loading}>
-            {loading ? '导入中...' : '确认导入'}
-          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

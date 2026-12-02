@@ -42,6 +42,12 @@ from app.crud.qualification import (
     update_qualification,
 )
 from app.models import (
+    BackupImportBatch,
+    BackupImportBatchDetail,
+    BackupImportBatchesPublic,
+    BackupImportBatchPublic,
+    BackupPromotionItemPublic,
+    BackupPromotionLog,
     BatchSignatureRequest,
     BatchSignatureResponse,
     FilingTask,
@@ -56,13 +62,22 @@ from app.models import (
     SignatureSeriesRuleInput,
 )
 from app.models.qualification_info import QualificationInfoBase
+from app.services.backup_promoter import (
+    format_promotion_note,
+    next_day_midnight_utc,
+    run_due_backup_promotions,
+    sync_batch_counts,
+)
 from app.services.excel_image_extractor import (
     extract_cell_images_from_xlsx,
     extract_images_from_xlsx,
     upload_import_images,
 )
 from app.services.operation_log import log_operation
-from app.services.qualification_compliance import auto_compliance_reason
+from app.services.qualification_compliance import (
+    auto_compliance_reason,
+    compliance_failure_reason,
+)
 
 router = APIRouter(prefix="/qualifications", tags=["qualifications"])
 
@@ -109,7 +124,20 @@ _QUALIFICATION_HEADER_TO_FIELD = {
     "引流短链": "diversion_short_link",
     "引流长链": "diversion_long_link",
     "链接类型": "link_type",
+    "是否包含Chatbot注册": "has_chatbot_registration",
+    "Chatbot描述信息": "chatbot_description",
+    "Chatbot分类": "chatbot_category",
     "资质级别": "qualification_levels",
+}
+
+
+def _normalize_header(header: str) -> str:
+    return re.sub(r"\s+", "", header).lower()
+
+
+_NORMALIZED_HEADER_TO_FIELD = {
+    _normalize_header(key): field
+    for key, field in _QUALIFICATION_HEADER_TO_FIELD.items()
 }
 
 _QUALIFICATION_HEADERS = [
@@ -127,6 +155,7 @@ _QUALIFICATION_HEADERS = [
     "经办人姓名",
     "经办人证件类型",
     "经办人证件号码",
+    "经办人手机号",
     "经办人证件地址",
     "经办人现场照片",
     "法人姓名",
@@ -160,6 +189,9 @@ _QUALIFICATION_HEADERS = [
     "引流号码举证附件",
     "引流链接举证",
     "APP/平台名称",
+    "是否包含Chatbot注册",
+    "Chatbot描述信息",
+    "Chatbot分类",
     "资质级别",
 ]
 
@@ -176,6 +208,7 @@ _QUALIFICATION_IMAGE_HEADERS = {
     "引流号码举证附件",
     "引流链接举证",
 }
+_NORMALIZED_IMAGE_HEADERS = {_normalize_header(h) for h in _QUALIFICATION_IMAGE_HEADERS}
 
 
 @router.get("/template", dependencies=[import_perm])
@@ -207,6 +240,7 @@ def download_qualification_template() -> Any:
         "王五",  # 经办人姓名
         "身份证",  # 经办人证件类型
         "110101199501011234",  # 经办人证件号码
+        "13900139000",  # 经办人手机号
         "北京市海淀区XX路2号",  # 经办人证件地址
         "",  # 经办人现场照片
         "张三",  # 法人姓名
@@ -240,6 +274,9 @@ def download_qualification_template() -> Any:
         "",  # 引流号码举证附件
         "",  # 引流链接举证
         "示例平台",  # APP/平台名称
+        "否",  # 是否包含Chatbot注册
+        "",  # Chatbot描述信息
+        "",  # Chatbot分类
         "P0、P2",  # 资质级别
     ]
     for col_idx, val in enumerate(example_data, 1):
@@ -260,7 +297,8 @@ def download_qualification_template() -> Any:
         "8. 法人证件类型/号码/地址：选填；运营商报备强依赖时再填",
         "9. 资质级别：选填，可填 P0、P1、P2；多个级别用顿号或逗号分隔。更新已有资质时请保留原行其他字段；已在签名资质级别管理中设置的签名以管理级别为准",
         "10. 支持图片的列：单位证件图片、责任人身份证正面/反面、法人身份证正面/反面、签名举证附件、引流号码举证附件、引流链接举证、商标唯一性举证、其他证明图片、经办人现场照片；图片文件建议小于 10MB，支持 PNG、JPEG 格式",
-        "11. 同一单位证件号码 + 短信签名视为同一条资质，重复导入会用新数据整行覆盖（导入时间更新为本次）；证件号码为空时按企业名称匹配",
+        "11. 同一「单位证件号码（为空按企业名）+ 短信签名 + 责任人 + 短信模板内容 + 引流号码/短链/长链」视为同一条资质，重导入会整行覆盖并刷新入库时间；责任人或模板/引流不同的同签名记录会分别保留",
+        "12. 导入备用资质库时，整批数据先完整留在备用库并生成导入批次，次日（T+1）系统自动将符合企业全称/规范简称的资质划入主库并在备用库保留划转痕迹",
     ]
     for i, note in enumerate(notes, 2):
         instructions.cell(row=i, column=1, value=note)
@@ -284,7 +322,7 @@ def download_qualification_template() -> Any:
         io.BytesIO(xlsx_bytes),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{quote('资质导入模板_v3.xlsx')}"
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote('资质导入模板_v4.xlsx')}"
         },
     )
 
@@ -306,8 +344,8 @@ def _sync_diversion_short_link(obj: Any) -> None:
         obj.diversion_short_link = legacy_link
 
 
-def _qualification_identity_key(obj: QualificationInfo) -> tuple[str, str]:
-    """同一条资质的判定依据：单位证件号码（为空时退回企业名称）+ 短信签名。"""
+def _qualification_identity_key(obj: QualificationInfo) -> tuple[str, ...]:
+    """同一条资质的判定依据：证件号/企业名 + 签名 + 责任人 + 模板 + 引流信息。"""
     return qualification_signature_key(obj)
 
 
@@ -322,69 +360,20 @@ def _load_existing_qualifications(session: SessionDep, library: str = "primary")
     return by_key
 
 
-@router.post("/import/preview", dependencies=[import_perm])
-def preview_qualifications_import(file: UploadFile = File(...)) -> Any:
-    """解析 Excel 前 5 行数据并返回预览，供导入前核对表头与数据。"""
-    if not file.filename or not file.filename.endswith((".xlsx", ".xls")):
-        raise HTTPException(status_code=400, detail="仅支持 .xlsx 或 .xls 文件")
-    content = file.file.read()
-    try:
-        wb = load_workbook(io.BytesIO(content))
-    except Exception:
-        raise HTTPException(status_code=400, detail="无法解析 Excel 文件")
-    ws = wb.active
-    rows = list(ws.iter_rows(values_only=True))
-    if len(rows) < 1:
-        raise HTTPException(status_code=400, detail="文件为空")
-
-    header_to_field = _QUALIFICATION_HEADER_TO_FIELD
-    header_row = [str(c) if c else "" for c in rows[0]]
-    col_map: dict[str, int] = {}
-    for col_idx, h in enumerate(header_row):
-        if h in header_to_field:
-            col_map[header_to_field[h]] = col_idx
-
-    unrecognized = [
-        h
-        for h in header_row
-        if h
-        and h not in header_to_field
-        and h not in _QUALIFICATION_IMAGE_HEADERS
-        and h not in ("", "None")
-    ]
-
-    preview_rows = []
-    for row in rows[1:6]:  # first 5 data rows
-        if all(c is None or str(c).strip() == "" for c in row):
-            continue
-        row_data = {}
-        for field_name, col_idx in col_map.items():
-            v = row[col_idx] if col_idx < len(row) else None
-            row_data[field_name] = (
-                str(v).strip() if v is not None and str(v).strip() else None
-            )
-        preview_rows.append(row_data)
-
-    return {
-        "headers": header_row,
-        "rows": preview_rows,
-        "unrecognized_headers": unrecognized,
-        "total_data_rows": len(
-            [
-                r
-                for r in rows[1:]
-                if not all(c is None or str(c).strip() == "" for c in r)
-            ]
-        ),
-    }
+def _format_local_datetime(dt: datetime | None) -> str:
+    if not dt:
+        return ""
+    return dt.astimezone(get_timezone()).strftime("%Y-%m-%d %H:%M:%S")
 
 
-@router.post("/import", dependencies=[import_perm])
-def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), library: Literal["primary", "backup"] = Form("primary")) -> Any:
-    if not file.filename or not file.filename.endswith((".xlsx", ".xls")):
-        raise HTTPException(status_code=400, detail="仅支持 .xlsx 或 .xls 文件")
-
-    content = file.file.read()
+def _analyze_qualification_import(
+    *,
+    session: SessionDep,
+    content: bytes,
+    library: Literal["primary", "backup"],
+    require_enterprise_column: bool,
+) -> dict[str, Any]:
+    """解析 Excel、校验字段、按库判重，返回预览和正式导入共用的结构化分析结果。"""
     try:
         wb = load_workbook(io.BytesIO(content))
     except Exception:
@@ -397,43 +386,40 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
     if len(rows) < 1:
         raise HTTPException(status_code=400, detail="文件为空，请导入有效的 Excel 文件")
 
-    header_to_field = _QUALIFICATION_HEADER_TO_FIELD
-
-    header_row = [str(c) if c else "" for c in rows[0]]
+    header_row = [str(c).strip() if c is not None else "" for c in rows[0]]
     col_map: dict[str, int] = {}
     for col_idx, h in enumerate(header_row):
-        if h in header_to_field:
-            col_map[header_to_field[h]] = col_idx
+        norm = _normalize_header(h)
+        if norm in _NORMALIZED_HEADER_TO_FIELD:
+            col_map.setdefault(_NORMALIZED_HEADER_TO_FIELD[norm], col_idx)
 
     unrecognized_headers = [
         h
         for h in header_row
         if h
-        and h not in header_to_field
-        and h not in _QUALIFICATION_IMAGE_HEADERS
+        and _normalize_header(h) not in _NORMALIZED_HEADER_TO_FIELD
+        and _normalize_header(h) not in _NORMALIZED_IMAGE_HEADERS
         and h not in ("", "None")
     ]
 
-    missing = [
-        h
-        for h, f in header_to_field.items()
-        if f == "enterprise_name" and f not in col_map
-    ]
-    if missing:
+    if require_enterprise_column and "enterprise_name" not in col_map:
         raise HTTPException(
             status_code=400,
-            detail=f"模板不匹配：缺少必填列「{'」「'.join(missing)}」。请确认使用了正确的资质导入模板（首页 → 资质管理 → 下载模板）",
+            detail="模板不匹配：缺少必填列「企业名称」。请确认使用了正确的资质导入模板（首页 → 资质管理 → 下载模板）",
         )
 
-    # Phase 1: Validate all rows, collect errors
-    objects: list[QualificationInfo] = []
-    errors: list[dict] = []
-    data_row_indices: list[int] = []
+    preview_rows: list[dict[str, str | None]] = []
+    valid_objects: list[QualificationInfo] = []
+    valid_row_indices: list[int] = []
+    errors: list[dict[str, Any]] = []
+    row_meta: dict[int, dict[str, Any]] = {}
+    total_data_rows = 0
+    unique_signatures: set[str] = set()
 
     for row_idx, row in enumerate(rows[1:], start=2):
-        # Skip completely empty rows
         if all(c is None or str(c).strip() == "" for c in row):
             continue
+        total_data_rows += 1
 
         def cell(col_name: str, row_values: tuple[Any, ...] = row) -> str | None:
             if col_name not in col_map:
@@ -452,8 +438,22 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
                 return None
             return v in ("是", "true", "True", "1", "TRUE")
 
-        row_errors: list[dict] = []
+        if len(preview_rows) < 5:
+            preview_row: dict[str, str | None] = {}
+            for field_name, col_idx in col_map.items():
+                v = row[col_idx] if col_idx < len(row) else None
+                preview_row[field_name] = (
+                    str(v).strip() if v is not None and str(v).strip() else None
+                )
+            preview_rows.append(preview_row)
+
         enterprise_name = cell("enterprise_name")
+        sms_signature = cell("sms_signature")
+        responsible_name = cell("responsible_name")
+        if sms_signature:
+            unique_signatures.add(sms_signature)
+
+        row_errors: list[dict[str, Any]] = []
         if not enterprise_name:
             row_errors.append(
                 {
@@ -465,21 +465,27 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
                 }
             )
 
-        # Validate booleans
         levels_text = cell("qualification_levels")
-        levels = list(dict.fromkeys(re.split(r"[、,，\s]+", levels_text))) if levels_text else []
+        levels = (
+            list(dict.fromkeys(re.split(r"[、,，\s]+", levels_text)))
+            if levels_text
+            else []
+        )
         if any(level not in ("P0", "P1", "P2") for level in levels):
-            row_errors.append({
-                "row": row_idx,
-                "field": "资质级别",
-                "value": levels_text,
-                "reason": "资质级别无效",
-                "suggestion": "请填写 P0、P1、P2，多个级别用顿号或逗号分隔",
-            })
+            row_errors.append(
+                {
+                    "row": row_idx,
+                    "field": "资质级别",
+                    "value": levels_text,
+                    "reason": "资质级别无效",
+                    "suggestion": "请填写 P0、P1、P2，多个级别用顿号或逗号分隔",
+                }
+            )
         for bool_field, cn_name in [
             ("signature_verified", "是否签名校验"),
             ("is_gateway_signature", "是否网关签名"),
             ("template_has_variable", "模板是否包含变量"),
+            ("has_chatbot_registration", "是否包含Chatbot注册"),
         ]:
             v = cell(bool_field)
             if v and v not in (
@@ -506,111 +512,206 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
 
         if row_errors:
             errors.extend(row_errors)
-        else:
-            legal_rep_cert_type = cell("legal_representative_cert_type")
-            legal_rep_cert_number = cell("legal_representative_cert_number")
-            legal_rep_cert_address = cell("legal_representative_cert_address")
+            row_meta[row_idx] = {
+                "row": row_idx,
+                "enterprise_name": enterprise_name or "",
+                "sms_signature": sms_signature or "",
+                "responsible_name": responsible_name or "",
+                "action": "error",
+                "reason": "；".join(e["reason"] for e in row_errors),
+                "qualification_id": None,
+            }
+            continue
 
-            objects.append(
-                QualificationInfo(
-                    library=("primary" if library == "backup" and auto_compliance_reason(
-                        cell("sms_signature"), enterprise_name, cell("signature_type")
-                    ) else library),
-                    enterprise_name=enterprise_name,
-                    cert_type=cell("cert_type"),
-                    cert_number=cell("cert_number"),
-                    app_platform_name=cell("app_platform_name"),
-                    legal_representative_name=cell("legal_representative_name"),
-                    legal_representative_cert_type=legal_rep_cert_type,
-                    legal_representative_cert_number=legal_rep_cert_number,
-                    legal_representative_cert_address=legal_rep_cert_address,
-                    responsible_name=cell("responsible_name"),
-                    responsible_cert_type=cell("responsible_cert_type"),
-                    responsible_cert_number=cell("responsible_cert_number"),
-                    responsible_address=cell("responsible_address"),
-                    responsible_phone=cell("responsible_phone"),
-                    handler_name=cell("handler_name"),
-                    handler_cert_type=cell("handler_cert_type"),
-                    handler_cert_number=cell("handler_cert_number"),
-                    handler_address=cell("handler_address"),
-                    handler_phone=cell("handler_phone"),
-                    sms_signature=cell("sms_signature"),
-                    qualification_levels=levels,
-                    signature_type=cell("signature_type"),
-                    signature_verified=parse_bool("signature_verified"),
-                    is_gateway_signature=parse_bool("is_gateway_signature"),
-                    sms_template_content=cell("sms_template_content"),
-                    template_has_variable=parse_bool("template_has_variable"),
-                    template_param_type=cell("template_param_type"),
-                    template_param_length=cell("template_param_length"),
-                    business_attribute=cell("business_attribute"),
-                    business_type=cell("business_type"),
-                    business_subtype=cell("business_subtype"),
-                    specific_usage=cell("specific_usage"),
-                    diversion_number=cell("diversion_number"),
-                    diversion_number_type=cell("diversion_number_type"),
-                    diversion_number_usage=cell("diversion_number_usage"),
-                    diversion_content=cell("diversion_content"),
-                    link_address=cell("diversion_short_link"),
-                    diversion_short_link=cell("diversion_short_link"),
-                    diversion_long_link=cell("diversion_long_link"),
-                    link_type=cell("link_type"),
-                )
-            )
-            data_row_indices.append(row_idx)
+        obj = QualificationInfo(
+            library=library,
+            enterprise_name=enterprise_name,
+            cert_type=cell("cert_type"),
+            cert_number=cell("cert_number"),
+            app_platform_name=cell("app_platform_name"),
+            legal_representative_name=cell("legal_representative_name"),
+            legal_representative_cert_type=cell("legal_representative_cert_type"),
+            legal_representative_cert_number=cell("legal_representative_cert_number"),
+            legal_representative_cert_address=cell("legal_representative_cert_address"),
+            responsible_name=responsible_name,
+            responsible_cert_type=cell("responsible_cert_type"),
+            responsible_cert_number=cell("responsible_cert_number"),
+            responsible_address=cell("responsible_address"),
+            responsible_phone=cell("responsible_phone"),
+            handler_name=cell("handler_name"),
+            handler_cert_type=cell("handler_cert_type"),
+            handler_cert_number=cell("handler_cert_number"),
+            handler_address=cell("handler_address"),
+            handler_phone=cell("handler_phone"),
+            sms_signature=sms_signature,
+            qualification_levels=levels,
+            signature_type=cell("signature_type"),
+            signature_verified=parse_bool("signature_verified"),
+            is_gateway_signature=parse_bool("is_gateway_signature"),
+            sms_template_content=cell("sms_template_content"),
+            template_has_variable=parse_bool("template_has_variable"),
+            template_param_type=cell("template_param_type"),
+            template_param_length=cell("template_param_length"),
+            business_attribute=cell("business_attribute"),
+            business_type=cell("business_type"),
+            business_subtype=cell("business_subtype"),
+            specific_usage=cell("specific_usage"),
+            diversion_number=cell("diversion_number"),
+            diversion_number_type=cell("diversion_number_type"),
+            diversion_number_usage=cell("diversion_number_usage"),
+            diversion_content=cell("diversion_content"),
+            link_address=cell("diversion_short_link"),
+            diversion_short_link=cell("diversion_short_link"),
+            diversion_long_link=cell("diversion_long_link"),
+            link_type=cell("link_type"),
+            has_chatbot_registration=parse_bool("has_chatbot_registration"),
+            chatbot_description=cell("chatbot_description"),
+            chatbot_category=cell("chatbot_category"),
+        )
+        valid_objects.append(obj)
+        valid_row_indices.append(row_idx)
 
-    # Phase 2: refresh import time for existing matches; skip repeats within this file.
+    existing_map = _load_existing_qualifications(session, library) if valid_objects else {}
+    seen_keys: dict[tuple[str, ...], int] = {}
+    to_insert: list[tuple[QualificationInfo, int]] = []
+    to_update: list[tuple[QualificationInfo, QualificationInfo, int]] = []
     skipped_rows: list[int] = []
-    updated_rows: list[int] = []
-    auto_promoted_count = 0
-    if objects:
-        existing_by_library = {
-            "primary": _load_existing_qualifications(session, "primary"),
-            "backup": _load_existing_qualifications(session, "backup"),
-        }
-        seen_keys: set[tuple[str, ...]] = set()
-        deduped_objects: list[QualificationInfo] = []
-        deduped_row_indices: list[int] = []
-        imported_at = utcnow()
-        for obj, row_idx in zip(objects, data_row_indices, strict=True):
-            obj.import_row_no = row_idx
-            # 整批统一导入时间：新记录与覆盖记录不跨秒，按 (created_at, import_row_no) 排序时才能还原文件行序。
-            obj.created_at = imported_at
-            obj.updated_at = imported_at
-            key = _qualification_identity_key(obj)
-            if key in seen_keys:
-                skipped_rows.append(row_idx)
-                continue
-            seen_keys.add(key)
-            existing = existing_by_library[obj.library].get(key)
-            if existing is None and library == "backup" and obj.library == "primary":
-                existing = existing_by_library["backup"].get(key)
-                if existing is not None:
-                    existing.library = "primary"
-                    auto_promoted_count += 1
-            if existing is not None:
-                kept_levels = existing.qualification_levels
-                for field_name in QualificationInfoBase.model_fields:
-                    if field_name not in ("library", "signature_series", "signature_series_names"):
-                        setattr(existing, field_name, getattr(obj, field_name))
-                if not obj.qualification_levels:
-                    existing.qualification_levels = kept_levels
-                apply_managed_signature_levels(session, existing)
-                existing.created_at = imported_at
-                existing.updated_at = imported_at
-                existing.import_row_no = row_idx
-                session.add(existing)
-                updated_rows.append(row_idx)
-                continue
-            deduped_objects.append(obj)
-            deduped_row_indices.append(row_idx)
-        objects = deduped_objects
-        data_row_indices = deduped_row_indices
-        if library == "backup":
-            auto_promoted_count += sum(obj.library == "primary" for obj in objects)
 
-    # Phase 3: If no valid rows need writing, return collected errors/skips.
-    if not objects and not updated_rows and (errors or skipped_rows):
+    for obj, row_idx in zip(valid_objects, valid_row_indices, strict=True):
+        key = _qualification_identity_key(obj)
+        if key in seen_keys:
+            first_row = seen_keys[key]
+            skipped_rows.append(row_idx)
+            row_meta[row_idx] = {
+                "row": row_idx,
+                "enterprise_name": obj.enterprise_name or "",
+                "sms_signature": obj.sms_signature or "",
+                "responsible_name": obj.responsible_name or "",
+                "action": "skip",
+                "reason": f"与文件第 {first_row} 行重复，跳过",
+                "qualification_id": None,
+            }
+            continue
+        seen_keys[key] = row_idx
+        existing = existing_map.get(key)
+        if existing is not None:
+            to_update.append((existing, obj, row_idx))
+            row_meta[row_idx] = {
+                "row": row_idx,
+                "enterprise_name": obj.enterprise_name or "",
+                "sms_signature": obj.sms_signature or "",
+                "responsible_name": obj.responsible_name or "",
+                "action": "update",
+                "reason": f"匹配库内已有记录（原入库时间 {_format_local_datetime(existing.created_at)}），整行覆盖",
+                "qualification_id": str(existing.id),
+            }
+            continue
+        to_insert.append((obj, row_idx))
+        if library == "backup":
+            reason = (
+                "新增入备用库（符合规范，次日自动划入主库）"
+                if auto_compliance_reason(obj.sms_signature, obj.enterprise_name, obj.signature_type)
+                else "新增入备用库（待人工核验）"
+            )
+        else:
+            reason = "新增记录"
+        row_meta[row_idx] = {
+            "row": row_idx,
+            "enterprise_name": obj.enterprise_name or "",
+            "sms_signature": obj.sms_signature or "",
+            "responsible_name": obj.responsible_name or "",
+            "action": "insert",
+            "reason": reason,
+            "qualification_id": None,
+        }
+
+    ordered_row_results = [row_meta[r] for r in sorted(row_meta)]
+    error_row_count = len({e["row"] for e in errors})
+    summary = {
+        "total_rows": total_data_rows,
+        "will_insert_count": len(to_insert),
+        "will_update_count": len(to_update),
+        "will_skip_count": len(skipped_rows),
+        "error_count": error_row_count,
+        "unique_signature_count": len(unique_signatures),
+    }
+    return {
+        "header_row": header_row,
+        "unrecognized_headers": unrecognized_headers,
+        "preview_rows": preview_rows,
+        "total_data_rows": total_data_rows,
+        "to_insert": to_insert,
+        "to_update": to_update,
+        "skipped_rows": skipped_rows,
+        "errors": errors,
+        "row_results": ordered_row_results,
+        "summary": summary,
+    }
+
+
+@router.post("/import/preview", dependencies=[import_perm])
+def preview_qualifications_import(
+    *,
+    session: SessionDep,
+    file: UploadFile = File(...),
+    library: Literal["primary", "backup"] = Form("primary"),
+) -> Any:
+    """解析 Excel 并预检每行去向（新增/覆盖/跳过/错误），供导入前核对。"""
+    if not file.filename or not file.filename.endswith((".xlsx", ".xls")):
+        raise HTTPException(status_code=400, detail="仅支持 .xlsx 或 .xls 文件")
+    content = file.file.read()
+    analysis = _analyze_qualification_import(
+        session=session,
+        content=content,
+        library=library,
+        require_enterprise_column=False,
+    )
+    return {
+        "headers": analysis["header_row"],
+        "rows": analysis["preview_rows"],
+        "unrecognized_headers": analysis["unrecognized_headers"],
+        "total_data_rows": analysis["total_data_rows"],
+        "summary": analysis["summary"],
+        "row_results": analysis["row_results"],
+    }
+
+
+@router.post("/import", dependencies=[import_perm])
+def import_qualifications(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    file: UploadFile = File(...),
+    library: Literal["primary", "backup"] = Form("primary"),
+) -> Any:
+    if not file.filename or not file.filename.endswith((".xlsx", ".xls")):
+        raise HTTPException(status_code=400, detail="仅支持 .xlsx 或 .xls 文件")
+
+    content = file.file.read()
+    analysis = _analyze_qualification_import(
+        session=session,
+        content=content,
+        library=library,
+        require_enterprise_column=True,
+    )
+    header_row: list[str] = analysis["header_row"]
+    unrecognized_headers: list[str] = analysis["unrecognized_headers"]
+    to_insert: list[tuple[QualificationInfo, int]] = analysis["to_insert"]
+    to_update: list[tuple[QualificationInfo, QualificationInfo, int]] = analysis["to_update"]
+    skipped_rows: list[int] = analysis["skipped_rows"]
+    errors: list[dict[str, Any]] = analysis["errors"]
+    row_results: list[dict[str, Any]] = analysis["row_results"]
+
+    action_done_map = {
+        "insert": "inserted",
+        "update": "updated",
+        "skip": "skipped",
+        "error": "error",
+    }
+    for item in row_results:
+        item["action"] = action_done_map.get(item["action"], item["action"])
+
+    if not to_insert and not to_update and (errors or skipped_rows):
         return {
             "total": len({e["row"] for e in errors}) + len(skipped_rows),
             "success_count": 0,
@@ -621,19 +722,73 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
             "skipped_count": len(skipped_rows),
             "skipped_rows": skipped_rows,
             "unrecognized_headers": unrecognized_headers,
+            "row_results": row_results,
         }
 
-    if not objects and not updated_rows:
+    if not to_insert and not to_update:
         raise HTTPException(status_code=400, detail="文件中没有有效数据")
 
-    # Phase 4: Write valid rows + extract images with fixed indices
+    imported_at = utcnow()
+    batch: BackupImportBatch | None = None
+    if library == "backup":
+        local_now = imported_at.astimezone(get_timezone())
+        batch = BackupImportBatch(
+            batch_no=f"BK{local_now.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4].upper()}",
+            filename=file.filename or "",
+            imported_by_id=current_user.id,
+            imported_by_name=current_user.full_name or current_user.email,
+            imported_at=imported_at,
+            scheduled_promote_at=next_day_midnight_utc(imported_at),
+            status="pending",
+            total_count=len(to_insert) + len(to_update) + len(skipped_rows),
+            new_count=len(to_insert),
+            updated_count=len(to_update),
+            skipped_count=len(skipped_rows),
+            promoted_count=0,
+            remained_count=len(to_insert) + len(to_update),
+        )
+        session.add(batch)
+        session.flush()
+
     series_rules = list(session.exec(select(SignatureSeriesRule)).all())
-    for obj in objects:
+    objects: list[QualificationInfo] = []
+    data_row_indices: list[int] = []
+    inserted_by_row: dict[int, QualificationInfo] = {}
+
+    for existing, obj, row_idx in to_update:
+        kept_levels = existing.qualification_levels
+        for field_name in QualificationInfoBase.model_fields:
+            if field_name not in ("library", "signature_series", "signature_series_names"):
+                setattr(existing, field_name, getattr(obj, field_name))
+        if not obj.qualification_levels:
+            existing.qualification_levels = kept_levels
+        apply_managed_signature_levels(session, existing)
+        existing.created_at = imported_at
+        existing.updated_at = imported_at
+        existing.import_row_no = row_idx
+        if batch is not None:
+            existing.source_batch_id = batch.id
+        session.add(existing)
+
+    for obj, row_idx in to_insert:
+        obj.import_row_no = row_idx
+        obj.created_at = imported_at
+        obj.updated_at = imported_at
         obj.signature_series_names = matching_series_names(session, obj.sms_signature, series_rules)
         obj.signature_series = obj.signature_series_names[0] if obj.signature_series_names else None
         apply_managed_signature_levels(session, obj)
+        if batch is not None:
+            obj.source_batch_id = batch.id
+        objects.append(obj)
+        data_row_indices.append(row_idx)
+        inserted_by_row[row_idx] = obj
+
     session.add_all(objects)
     session.flush()
+
+    for item in row_results:
+        if item["action"] == "inserted" and item["row"] in inserted_by_row:
+            item["qualification_id"] = str(inserted_by_row[item["row"]].id)
 
     warnings: list[str] = []
     if objects and file.filename.endswith(".xlsx"):
@@ -670,23 +825,35 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
 
     session.commit()
 
-    return {
-        "total": len(objects) + len(updated_rows) + len(skipped_rows) + len({e["row"] for e in errors}),
+    response_payload: dict[str, Any] = {
+        "total": len(objects) + len(to_update) + len(skipped_rows) + len({e["row"] for e in errors}),
         "success_count": len(objects),
-        "updated_count": len(updated_rows),
-        "auto_promoted_count": auto_promoted_count,
-        **({"message": f"导入完成：新增 {len(objects)} 条，更新 {len(updated_rows)} 条；自动划入主库 {auto_promoted_count} 条"} if library == "backup" else {}),
+        "updated_count": len(to_update),
+        "auto_promoted_count": 0,
         "error_count": len(errors),
         "errors": errors,
         "skipped_count": len(skipped_rows),
         "skipped_rows": skipped_rows,
         "warnings": warnings,
         "unrecognized_headers": unrecognized_headers,
+        "row_results": row_results,
     }
+    if batch is not None:
+        response_payload["batch_id"] = str(batch.id)
+        response_payload["batch_no"] = batch.batch_no
+        response_payload["message"] = (
+            f"导入完成（批次 {batch.batch_no}）：新增 {len(objects)} 条，更新 {len(to_update)} 条，"
+            f"跳过 {len(skipped_rows)} 条；全部已入备用库，符合规范的将于次日自动划入主库"
+        )
+    return response_payload
 
 
 class ImportErrorReport(BaseModel):
     errors: list[dict]
+
+
+class ImportReconcileReport(BaseModel):
+    rows: list[dict[str, Any]]
 
 
 class QualificationBatchDelete(BaseModel):
@@ -776,6 +943,49 @@ def download_import_error_report(body: ImportErrorReport) -> Any:
     )
 
 
+@router.post("/import/reconcile-report", dependencies=[import_perm])
+def download_import_reconcile_report(body: ImportReconcileReport) -> Any:
+    """导出导入逐行核对明细表，方便与源表格逐条对齐。"""
+    from openpyxl.styles import Font
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "导入核对明细"
+
+    headers = ["源表行号", "企业名称", "短信签名", "责任人", "处理结果", "说明"]
+    for col, h in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=col, value=h)
+        cell.font = Font(bold=True)
+
+    action_labels = {
+        "insert": "预计新增",
+        "inserted": "已新增",
+        "update": "预计覆盖",
+        "updated": "已覆盖",
+        "skip": "预计跳过",
+        "skipped": "重复跳过",
+        "error": "校验失败",
+    }
+    for i, item in enumerate(body.rows, 2):
+        ws.cell(row=i, column=1, value=item.get("row"))
+        ws.cell(row=i, column=2, value=item.get("enterprise_name", ""))
+        ws.cell(row=i, column=3, value=item.get("sms_signature", ""))
+        ws.cell(row=i, column=4, value=item.get("responsible_name", ""))
+        ws.cell(row=i, column=5, value=action_labels.get(item.get("action", ""), item.get("action", "")))
+        ws.cell(row=i, column=6, value=item.get("reason", ""))
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote('导入核对明细表.xlsx')}"
+        },
+    )
+
+
 @router.post("/batch-by-signatures", dependencies=[write_perm], response_model=BatchSignatureResponse)
 def batch_by_signatures(*, session: SessionDep, body: BatchSignatureRequest) -> Any:
     imported_start = None
@@ -843,6 +1053,8 @@ def read_qualifications(
     sms_signature_mode: Literal["contains", "exact"] = "contains",
     diversion_info: str | None = None,
     library: Literal["primary", "backup"] = "primary",
+    backup_status: Literal["all", "pending", "promoted"] = "all",
+    source_batch_id: uuid.UUID | None = None,
     signature_series: str | None = None,
     qualification_level: Literal["P0", "P1", "P2"] | None = None,
     business_type: str | None = None,
@@ -860,6 +1072,8 @@ def read_qualifications(
         sms_signature_mode=sms_signature_mode,
         diversion_info=diversion_info,
         library=library,
+        backup_status=backup_status,
+        source_batch_id=source_batch_id,
         signature_series=signature_series,
         qualification_level=qualification_level,
         business_type=business_type,
@@ -1010,10 +1224,33 @@ def promote_backup_qualifications(
             selected.append(item)
             primary_keys.add(key)
     if not body.dry_run:
+        now = utcnow()
+        touched_batches: set[uuid.UUID] = set()
         for item in selected:
+            reason = auto_compliance_reason(item.sms_signature, item.enterprise_name, item.signature_type) or "合规自动划入"
             item.library = "primary"
-            item.updated_at = utcnow()
+            item.promoted_from_library = "backup"
+            item.promoted_at = now
+            item.promotion_note = format_promotion_note(now, "auto")
+            item.updated_at = now
             session.add(item)
+            if item.source_batch_id:
+                touched_batches.add(item.source_batch_id)
+            session.add(
+                BackupPromotionLog(
+                    batch_id=item.source_batch_id,
+                    qualification_id=item.id,
+                    enterprise_name=item.enterprise_name,
+                    sms_signature=item.sms_signature,
+                    import_row_no=item.import_row_no,
+                    outcome="promoted",
+                    reason=reason,
+                    trigger_type="manual_auto",
+                    promoted_at=now,
+                )
+            )
+        session.flush()
+        sync_batch_counts(session, touched_batches)
         if selected:
             log_operation(
                 session=session, user=current_user,
@@ -1042,10 +1279,32 @@ def manually_promote_backup_qualifications(
     item_keys = [_qualification_identity_key(item) for item in items]
     if any(key in primary_keys for key in item_keys) or len(item_keys) != len(set(item_keys)):
         raise HTTPException(status_code=409, detail="主库已有相同资质")
+    now = utcnow()
+    touched_batches: set[uuid.UUID] = set()
     for item in items:
         item.library = "primary"
-        item.updated_at = utcnow()
+        item.promoted_from_library = "backup"
+        item.promoted_at = now
+        item.promotion_note = format_promotion_note(now, "manual")
+        item.updated_at = now
         session.add(item)
+        if item.source_batch_id:
+            touched_batches.add(item.source_batch_id)
+        session.add(
+            BackupPromotionLog(
+                batch_id=item.source_batch_id,
+                qualification_id=item.id,
+                enterprise_name=item.enterprise_name,
+                sms_signature=item.sms_signature,
+                import_row_no=item.import_row_no,
+                outcome="promoted",
+                reason="人工确认划入",
+                trigger_type="manual",
+                promoted_at=now,
+            )
+        )
+    session.flush()
+    sync_batch_counts(session, touched_batches)
     log_operation(
         session=session, user=current_user,
         user_ip=request.client.host if request.client else "",
@@ -1054,6 +1313,153 @@ def manually_promote_backup_qualifications(
     )
     session.commit()
     return {"count": len(items), "ids": [str(item.id) for item in items]}
+
+
+def _build_batch_detail_items(
+    session: SessionDep, batch: BackupImportBatch
+) -> list[BackupPromotionItemPublic]:
+    quals = list(
+        session.exec(
+            select(QualificationInfo)
+            .where(
+                QualificationInfo.source_batch_id == batch.id,
+                QualificationInfo.archived == False,  # noqa: E712
+            )
+            .order_by(QualificationInfo.import_row_no.asc(), QualificationInfo.created_at.asc())
+        ).all()
+    )
+    logs = list(
+        session.exec(
+            select(BackupPromotionLog)
+            .where(BackupPromotionLog.batch_id == batch.id)
+            .order_by(BackupPromotionLog.promoted_at.desc())
+        ).all()
+    )
+    latest_log_by_qual: dict[uuid.UUID, BackupPromotionLog] = {}
+    for entry in logs:
+        latest_log_by_qual.setdefault(entry.qualification_id, entry)
+
+    items: list[BackupPromotionItemPublic] = []
+    for qual in quals:
+        log = latest_log_by_qual.get(qual.id)
+        if qual.library == "primary":
+            outcome = "promoted"
+            reason = log.reason if log else (qual.promotion_note or "已划入主库")
+        elif batch.status == "completed":
+            outcome = "remained"
+            reason = (
+                log.reason
+                if log
+                else compliance_failure_reason(
+                    qual.sms_signature, qual.enterprise_name, qual.signature_type
+                )
+            )
+        else:
+            outcome = "pending"
+            comp = auto_compliance_reason(qual.sms_signature, qual.enterprise_name, qual.signature_type)
+            reason = f"符合{comp}，等待次日自动划入" if comp else compliance_failure_reason(
+                qual.sms_signature, qual.enterprise_name, qual.signature_type
+            )
+        items.append(
+            BackupPromotionItemPublic(
+                qualification_id=qual.id,
+                import_row_no=qual.import_row_no,
+                enterprise_name=qual.enterprise_name,
+                sms_signature=qual.sms_signature,
+                responsible_name=qual.responsible_name,
+                library=qual.library,
+                outcome=outcome,
+                reason=reason,
+                promoted_at=qual.promoted_at or (log.promoted_at if log else None),
+                promotion_note=qual.promotion_note,
+            )
+        )
+    return items
+
+
+@router.get("/backup-batches", dependencies=[read_perm], response_model=BackupImportBatchesPublic)
+def list_backup_import_batches(
+    session: SessionDep,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+) -> Any:
+    total = session.exec(select(func.count()).select_from(BackupImportBatch)).one()
+    batches = list(
+        session.exec(
+            select(BackupImportBatch)
+            .order_by(BackupImportBatch.imported_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+    )
+    return BackupImportBatchesPublic(
+        data=[BackupImportBatchPublic.model_validate(b) for b in batches],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.post("/backup-batches/run-due", dependencies=[write_perm])
+def trigger_due_backup_promotions(session: SessionDep) -> Any:
+    """手动触发一次到期（T+1）备用库自动划转检查。"""
+    return run_due_backup_promotions(session)
+
+
+@router.get("/backup-batches/{batch_id}", dependencies=[read_perm], response_model=BackupImportBatchDetail)
+def get_backup_import_batch_detail(session: SessionDep, batch_id: uuid.UUID) -> Any:
+    batch = session.get(BackupImportBatch, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="导入批次不存在")
+    items = _build_batch_detail_items(session, batch)
+    return BackupImportBatchDetail(
+        batch=BackupImportBatchPublic.model_validate(batch),
+        items=items,
+    )
+
+
+@router.get("/backup-batches/{batch_id}/export", dependencies=[read_perm])
+def export_backup_import_batch_detail(session: SessionDep, batch_id: uuid.UUID) -> Any:
+    from openpyxl.styles import Font
+
+    batch = session.get(BackupImportBatch, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="导入批次不存在")
+    items = _build_batch_detail_items(session, batch)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "划转明细"
+    headers = ["源表行号", "企业名称", "短信签名", "责任人", "当前去向", "原因/说明", "划转时间"]
+    for col, h in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=col, value=h)
+        cell.font = Font(bold=True)
+
+    outcome_labels = {
+        "promoted": "已划入主库",
+        "remained": "留在备用库",
+        "pending": "待次日划转",
+    }
+    for i, item in enumerate(items, 2):
+        ws.cell(row=i, column=1, value=item.import_row_no)
+        ws.cell(row=i, column=2, value=item.enterprise_name)
+        ws.cell(row=i, column=3, value=item.sms_signature or "")
+        ws.cell(row=i, column=4, value=item.responsible_name or "")
+        ws.cell(row=i, column=5, value=outcome_labels.get(item.outcome, item.outcome))
+        ws.cell(row=i, column=6, value=item.promotion_note or item.reason)
+        ws.cell(row=i, column=7, value=_format_local_datetime(item.promoted_at))
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    filename = f"备用库划转明细_{batch.batch_no}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"
+        },
+    )
 
 
 @router.patch("/series-rules/{rule_id}", dependencies=[write_perm], response_model=SignatureSeriesRule)
