@@ -7,10 +7,10 @@ from typing import Literal
 from sqlmodel import Session, col, func, or_, select
 
 from app.models import (
+    GlobalSignatureLevel,
     QualificationInfo,
     QualificationInfoCreate,
     QualificationInfoUpdate,
-    SignatureQualificationLevel,
     SignatureSeriesRule,
 )
 from app.services.qualification_compliance import auto_compliance_reason
@@ -33,9 +33,9 @@ def qualification_signature_key(item: QualificationInfo) -> tuple[str, str]:
 
 
 def apply_managed_signature_levels(session: Session, item: QualificationInfo) -> None:
-    identity, signature = qualification_signature_key(item)
+    signature = (item.sms_signature or "").strip()
     if signature:
-        managed = session.get(SignatureQualificationLevel, (identity, signature))
+        managed = session.get(GlobalSignatureLevel, signature)
         if managed:
             item.qualification_levels = managed.levels
 

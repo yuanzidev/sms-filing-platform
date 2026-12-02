@@ -78,9 +78,9 @@ from .qualification_info import (
     QualificationInfosPublic,
     QualificationInfoUpdate,
 )
-from .signature_qualification_level import SignatureQualificationLevel
 from .signature_series_rule import SignatureSeriesRule, SignatureSeriesRuleInput
 from .filing_fill_option import FilingFillOption, FilingFillOptionInput
+from .global_signature_level import GlobalSignatureLevel
 from .role import (
     Role,
     RoleBase,
@@ -130,9 +130,9 @@ from .user import (
 __all__ = [
     "FilingFillOption",
     "FilingFillOptionInput",
+    "GlobalSignatureLevel",
     "SignatureSeriesRule",
     "SignatureSeriesRuleInput",
-    "SignatureQualificationLevel",
     "User",
     "UserBase",
     "UserCreate",

@@ -10,12 +10,12 @@ import {
   type SignatureLevelsPreview,
 } from '@/lib/api/qualifications'
 
-const HEADERS = ['企业名称', '单位证件号码', '短信签名', '资质级别']
+const HEADERS = ['短信签名', '资质级别']
 
 function downloadTemplate() {
   const sheet = XLSX.utils.aoa_to_sheet([
     HEADERS,
-    ['示例企业', '913000000000000000', '示例签名', 'P1、P2'],
+    ['示例签名', 'P1、P2'],
   ])
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, sheet, '签名资质级别')
@@ -46,16 +46,14 @@ export function SignatureLevelsImport({ onDone, onBack }: {
       })
       const headers = (table[0] ?? []).map((value) => String(value).trim())
       const columns = HEADERS.map((header) => headers.indexOf(header))
-      if (columns[2] < 0 || columns[3] < 0 || (columns[0] < 0 && columns[1] < 0)) {
-        throw new Error('表格需要「短信签名」「资质级别」，以及「企业名称」或「单位证件号码」列')
+      if (columns[0] < 0 || columns[1] < 0) {
+        throw new Error('表格需要「短信签名」和「资质级别」两列')
       }
       const parsed = table.slice(1).map((cells, index) => ({
         row_number: index + 2,
-        enterprise_name: String(cells[columns[0]] ?? '').trim(),
-        cert_number: String(cells[columns[1]] ?? '').trim(),
-        signature: String(cells[columns[2]] ?? '').trim(),
-        levels: String(cells[columns[3]] ?? '').trim(),
-      })).filter((row) => row.enterprise_name || row.cert_number || row.signature || row.levels)
+        signature: String(cells[columns[0]] ?? '').trim(),
+        levels: String(cells[columns[1]] ?? '').trim(),
+      })).filter((row) => row.signature || row.levels)
       if (!parsed.length) throw new Error('表格中没有数据行')
       setRows(parsed)
     } catch (cause) {
@@ -92,7 +90,7 @@ export function SignatureLevelsImport({ onDone, onBack }: {
 
   return (
     <div className='space-y-4'>
-      <p className='text-muted-foreground text-sm'>按单位和短信签名匹配已有资质。级别可填 P0、P1、P2，多个用顿号分隔；只更新级别。预览有错误时整批不会保存。</p>
+      <p className='text-muted-foreground text-sm'>只按短信签名匹配已有资质。级别可填 P0、P1、P2，多个用顿号分隔；只更新级别。预览有错误时整批不会保存。</p>
       <Button variant='outline' onClick={downloadTemplate}>下载 Excel 模板</Button>
       <Input type='file' accept='.xlsx,.xls' aria-label='选择签名资质级别表格' onChange={(event) => readFile(event.target.files?.[0])} />
       {fileName && <p className='text-muted-foreground text-xs'>{fileName} · {rows.length} 行数据</p>}

@@ -22,7 +22,7 @@ from fastapi.responses import StreamingResponse
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel
-from sqlalchemy import func, or_, tuple_
+from sqlalchemy import func
 from sqlalchemy import select as sa_select
 from sqlmodel import col as sql_col
 from sqlmodel import select
@@ -45,13 +45,13 @@ from app.models import (
     BatchSignatureRequest,
     BatchSignatureResponse,
     FilingTask,
+    GlobalSignatureLevel,
     Message,
     QualificationInfo,
     QualificationInfoCreate,
     QualificationInfoPublic,
     QualificationInfosPublic,
     QualificationInfoUpdate,
-    SignatureQualificationLevel,
     SignatureSeriesRule,
     SignatureSeriesRuleInput,
 )
@@ -699,15 +699,12 @@ class QualificationBatchLevels(BaseModel):
 
 
 class SignatureLevelsUpdate(BaseModel):
-    identity: str
     signature: str
     levels: list[Literal["P0", "P1", "P2"]]
 
 
 class SignatureLevelsBatchRow(BaseModel):
     row_number: int | None = None
-    enterprise_name: str = ""
-    cert_number: str = ""
     signature: str
     levels: str
 
@@ -934,7 +931,7 @@ def batch_set_qualification_levels(session: SessionDep, body: QualificationBatch
         sql_col(QualificationInfo.id).in_(body.ids),
         QualificationInfo.archived == False,  # noqa: E712
     )).all()
-    if any(session.get(SignatureQualificationLevel, qualification_signature_key(item)) for item in items):
+    if any(session.get(GlobalSignatureLevel, (item.sms_signature or "").strip()) for item in items):
         raise HTTPException(status_code=409, detail="已按签名管理的级别请在管理签名资质级别中修改")
     for item in items:
         item.qualification_levels = levels
@@ -1153,13 +1150,6 @@ def download_qualification_delete_template() -> Any:
     )
 
 
-def _signature_identity_expr() -> Any:
-    return func.coalesce(
-        func.nullif(func.trim(QualificationInfo.cert_number), ""),
-        func.trim(QualificationInfo.enterprise_name),
-    )
-
-
 @router.get("/signature-levels", dependencies=[read_perm])
 def list_signature_levels(
     session: SessionDep,
@@ -1167,12 +1157,9 @@ def list_signature_levels(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ) -> Any:
-    identity_expr = _signature_identity_expr()
     signature_expr = func.trim(QualificationInfo.sms_signature)
     query: Any = select(
-        identity_expr.label("identity"),
         signature_expr.label("signature"),
-        func.min(QualificationInfo.enterprise_name).label("enterprise_name"),
         func.count().label("qualification_count"),
     ).where(
         QualificationInfo.archived == False,  # noqa: E712
@@ -1181,44 +1168,39 @@ def list_signature_levels(
     )
     if search.strip():
         term = f"%{search.strip()}%"
-        query = query.where(or_(
-            sql_col(QualificationInfo.enterprise_name).ilike(term),
-            sql_col(QualificationInfo.cert_number).ilike(term),
-            sql_col(QualificationInfo.sms_signature).ilike(term),
-        ))
-    grouped = query.group_by(identity_expr, signature_expr).subquery()
+        query = query.where(sql_col(QualificationInfo.sms_signature).ilike(term))
+    grouped = query.group_by(signature_expr).subquery()
     total = session.exec(select(func.count()).select_from(grouped)).one()
     page_rows = session.execute(sa_select(grouped).order_by(
-        grouped.c.enterprise_name, grouped.c.signature
+        grouped.c.signature
     ).offset((page - 1) * page_size).limit(page_size)).all()
-    keys = [(row.identity, row.signature) for row in page_rows]
-    groups: dict[tuple[str, str], dict[str, Any]] = {
-        (row.identity, row.signature): {
-            "identity": row.identity, "enterprise_name": row.enterprise_name,
+    signatures = [row.signature for row in page_rows]
+    groups: dict[str, dict[str, Any]] = {
+        row.signature: {
             "signature": row.signature, "qualification_levels": [],
             "qualification_count": row.qualification_count, "mixed": False,
         }
         for row in page_rows
     }
-    if not keys:
+    if not signatures:
         return {"data": [], "total": total, "page": page, "page_size": page_size}
     items = session.exec(select(QualificationInfo).where(
         QualificationInfo.archived == False,  # noqa: E712
-        tuple_(identity_expr, signature_expr).in_(keys),
+        signature_expr.in_(signatures),
     )).all()
-    seen_levels: dict[tuple[str, str], list[str]] = {}
+    seen_levels: dict[str, list[str]] = {}
     for item in items:
-        key = qualification_signature_key(item)
-        group = groups[key]
-        if key in seen_levels and seen_levels[key] != item.qualification_levels:
+        signature = (item.sms_signature or "").strip()
+        group = groups[signature]
+        if signature in seen_levels and seen_levels[signature] != item.qualification_levels:
             group["mixed"] = True
-        seen_levels[key] = item.qualification_levels
+        seen_levels[signature] = item.qualification_levels
         group["qualification_levels"] = sorted(set(group["qualification_levels"] + item.qualification_levels))
-    managed_levels = session.exec(select(SignatureQualificationLevel).where(
-        tuple_(sql_col(SignatureQualificationLevel.identity), sql_col(SignatureQualificationLevel.signature)).in_(keys)
+    managed_levels = session.exec(select(GlobalSignatureLevel).where(
+        sql_col(GlobalSignatureLevel.signature).in_(signatures)
     )).all()
     for managed in managed_levels:
-        group = groups[(managed.identity, managed.signature)]
+        group = groups[managed.signature]
         group["qualification_levels"] = managed.levels
         group["mixed"] = False
     return {"data": list(groups.values()), "total": total, "page": page, "page_size": page_size}
@@ -1226,40 +1208,38 @@ def list_signature_levels(
 
 def _prepare_signature_levels_batch(
     session: SessionDep, body: SignatureLevelsBatch
-) -> tuple[list[tuple[tuple[str, str], list[str], list[QualificationInfo]]], list[dict[str, Any]]]:
+) -> tuple[list[tuple[str, list[str], list[QualificationInfo]]], list[dict[str, Any]]]:
     if not body.rows:
         raise HTTPException(status_code=400, detail="导入表格不能为空")
-    identities = {(row.cert_number.strip() or row.enterprise_name.strip()) for row in body.rows}
     signatures = {row.signature.strip() for row in body.rows}
     items = session.exec(select(QualificationInfo).where(
         QualificationInfo.archived == False,  # noqa: E712
-        _signature_identity_expr().in_(identities),
         func.trim(QualificationInfo.sms_signature).in_(signatures),
     )).all()
-    by_key: dict[tuple[str, str], list[QualificationInfo]] = {}
+    by_key: dict[str, list[QualificationInfo]] = {}
     for item in items:
-        by_key.setdefault(qualification_signature_key(item), []).append(item)
-    prepared: list[tuple[tuple[str, str], list[str], list[QualificationInfo]]] = []
+        by_key.setdefault((item.sms_signature or "").strip(), []).append(item)
+    prepared: list[tuple[str, list[str], list[QualificationInfo]]] = []
     errors: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[str] = set()
     for index, row in enumerate(body.rows, 2):
         row_number = row.row_number or index
-        key = (row.cert_number.strip() or row.enterprise_name.strip(), row.signature.strip())
+        signature = row.signature.strip()
         levels = list(dict.fromkeys(part for part in re.split(r"[、,，;；\s]+", row.levels.strip()) if part))
         reason = ""
-        if not key[0] or not key[1]:
-            reason = "单位与短信签名不能为空"
+        if not signature:
+            reason = "短信签名不能为空"
         elif not levels or any(level not in {"P0", "P1", "P2"} for level in levels):
             reason = "资质级别只能填写 P0、P1、P2"
-        elif key in seen:
-            reason = "单位与签名重复"
-        elif key not in by_key:
+        elif signature in seen:
+            reason = "短信签名重复"
+        elif signature not in by_key:
             reason = "未找到对应的报备资质"
         if reason:
             errors.append({"row": row_number, "reason": reason})
         else:
-            prepared.append((key, levels, by_key[key]))
-        seen.add(key)
+            prepared.append((signature, levels, by_key[signature]))
+        seen.add(signature)
     return prepared, errors
 
 
@@ -1279,10 +1259,10 @@ def apply_signature_levels_batch(session: SessionDep, body: SignatureLevelsBatch
     if errors:
         raise HTTPException(status_code=400, detail={"errors": errors})
     updated_count = 0
-    for key, levels, items in prepared:
-        managed = session.get(SignatureQualificationLevel, key)
+    for signature, levels, items in prepared:
+        managed = session.get(GlobalSignatureLevel, signature)
         if managed is None:
-            managed = SignatureQualificationLevel(identity=key[0], signature=key[1])
+            managed = GlobalSignatureLevel(signature=signature)
         managed.levels = levels
         session.add(managed)
         for item in items:
@@ -1295,20 +1275,19 @@ def apply_signature_levels_batch(session: SessionDep, body: SignatureLevelsBatch
 
 @router.put("/signature-levels", dependencies=[write_perm])
 def update_signature_levels(session: SessionDep, body: SignatureLevelsUpdate) -> Any:
-    identity, signature = body.identity.strip(), body.signature.strip()
-    if not identity or not signature:
-        raise HTTPException(status_code=400, detail="单位与签名不能为空")
+    signature = body.signature.strip()
+    if not signature:
+        raise HTTPException(status_code=400, detail="短信签名不能为空")
     items = session.exec(select(QualificationInfo).where(
         QualificationInfo.archived == False,  # noqa: E712
-        _signature_identity_expr() == identity,
         func.trim(QualificationInfo.sms_signature) == signature,
     )).all()
     if not items:
         raise HTTPException(status_code=404, detail="未找到对应的报备资质")
     levels: list[str] = [str(level) for level in dict.fromkeys(body.levels)]
-    managed = session.get(SignatureQualificationLevel, (identity, signature))
+    managed = session.get(GlobalSignatureLevel, signature)
     if managed is None:
-        managed = SignatureQualificationLevel(identity=identity, signature=signature)
+        managed = GlobalSignatureLevel(signature=signature)
     managed.levels = levels
     session.add(managed)
     for item in items:

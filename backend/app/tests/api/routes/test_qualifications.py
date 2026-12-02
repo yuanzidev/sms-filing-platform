@@ -13,7 +13,7 @@ from app.core.timezone import get_timezone
 from app.models import FilingSubPortUsage, OperationLog, QualificationInfo, User
 
 
-def test_signature_levels_update_only_matching_enterprise_and_signature(
+def test_signature_levels_update_all_matching_signatures_regardless_of_enterprise(
     client: TestClient, superuser_token_headers: dict[str, str]
 ) -> None:
     marker = uuid.uuid4().hex[:8]
@@ -42,16 +42,16 @@ def test_signature_levels_update_only_matching_enterprise_and_signature(
     response = client.put(
         f"{settings.API_V1_STR}/qualifications/signature-levels",
         headers=superuser_token_headers,
-        json={"identity": f"证件A{marker}", "signature": signature, "levels": ["P1"]},
+        json={"signature": signature, "levels": ["P1"]},
     )
     assert response.status_code == 200, response.text
-    assert response.json()["updated_count"] == 2
+    assert response.json()["updated_count"] == 3
 
     rows = [
         client.get(f"{settings.API_V1_STR}/qualifications/{item_id}", headers=superuser_token_headers).json()
         for item_id in ids
     ]
-    assert [row["qualification_levels"] for row in rows] == [["P1"], ["P1"], [], []]
+    assert [row["qualification_levels"] for row in rows] == [["P1"], ["P1"], ["P1"], []]
     assert [row["business_type"] for row in rows] == ["业务一", "业务二", "业务一", "业务一"]
 
     created = client.post(
@@ -62,15 +62,24 @@ def test_signature_levels_update_only_matching_enterprise_and_signature(
     assert created.status_code == 200, created.text
     assert created.json()["qualification_levels"] == ["P1"]
 
+    another_enterprise = client.post(
+        f"{settings.API_V1_STR}/qualifications",
+        headers=superuser_token_headers,
+        json={"enterprise_name": f"另一企业{marker}", "sms_signature": signature},
+    )
+    assert another_enterprise.status_code == 200, another_enterprise.text
+    assert another_enterprise.json()["qualification_levels"] == ["P1"]
+
     listed = client.get(
         f"{settings.API_V1_STR}/qualifications/signature-levels",
         headers=superuser_token_headers,
         params={"search": signature},
     )
     assert listed.status_code == 200, listed.text
-    matching = [item for item in listed.json()["data"] if item["identity"] == f"证件A{marker}" and item["signature"] == signature]
+    matching = [item for item in listed.json()["data"] if item["signature"] == signature]
     assert len(matching) == 1
     assert matching[0]["qualification_levels"] == ["P1"]
+    assert matching[0]["qualification_count"] == 5
 
     legacy = client.patch(
         f"{settings.API_V1_STR}/qualifications/batch-levels",
@@ -128,16 +137,23 @@ def test_signature_levels_batch_preview_and_apply(
         )
         assert response.status_code == 200, response.text
         ids.append(response.json()["id"])
-    rows = [{"enterprise_name": name, "signature": signature, "levels": "P1、P2"}]
+    other = client.post(
+        f"{settings.API_V1_STR}/qualifications",
+        headers=superuser_token_headers,
+        json={"enterprise_name": f"其他单位{marker}", "sms_signature": signature},
+    )
+    assert other.status_code == 200, other.text
+    ids.append(other.json()["id"])
+    rows = [{"signature": signature, "levels": "P1、P2"}]
     base = f"{settings.API_V1_STR}/qualifications/signature-levels/batch"
     preview = client.post(f"{base}/preview", headers=superuser_token_headers, json={"rows": rows})
     assert preview.status_code == 200, preview.text
-    assert preview.json() == {"matched_count": 1, "qualification_count": 2, "errors": []}
+    assert preview.json() == {"matched_count": 1, "qualification_count": 3, "errors": []}
     before = client.get(f"{settings.API_V1_STR}/qualifications/{ids[0]}", headers=superuser_token_headers)
     assert before.json()["qualification_levels"] == []
     applied = client.post(base, headers=superuser_token_headers, json={"rows": rows})
     assert applied.status_code == 200, applied.text
-    assert applied.json()["updated_count"] == 2
+    assert applied.json()["updated_count"] == 3
     for item_id in ids:
         detail = client.get(f"{settings.API_V1_STR}/qualifications/{item_id}", headers=superuser_token_headers)
         assert detail.json()["qualification_levels"] == ["P1", "P2"]
@@ -155,8 +171,8 @@ def test_signature_levels_batch_rejects_unmatched_without_partial_update(
     )
     assert created.status_code == 200, created.text
     rows = [
-        {"enterprise_name": name, "signature": signature, "levels": "P2"},
-        {"enterprise_name": f"不存在{marker}", "signature": signature, "levels": "P0"},
+        {"signature": signature, "levels": "P2"},
+        {"signature": f"不存在{marker}", "levels": "P0"},
     ]
     base = f"{settings.API_V1_STR}/qualifications/signature-levels/batch"
     preview = client.post(f"{base}/preview", headers=superuser_token_headers, json={"rows": rows})
