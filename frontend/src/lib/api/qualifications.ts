@@ -86,10 +86,26 @@ export const batchDeleteQualifications = async (
   return response.data
 }
 
-export const batchSetQualificationLevels = async (
-  ids: string[], levels: ('P0' | 'P1' | 'P2')[]
+export interface SignatureQualificationLevel {
+  identity: string
+  enterprise_name: string
+  signature: string
+  qualification_levels: ('P0' | 'P1' | 'P2')[]
+  qualification_count: number
+  mixed: boolean
+}
+
+export const getSignatureQualificationLevels = async (): Promise<SignatureQualificationLevel[]> => {
+  const response = await api.get('/api/v1/qualifications/signature-levels')
+  return response.data
+}
+
+export const setSignatureQualificationLevels = async (
+  identity: string,
+  signature: string,
+  levels: ('P0' | 'P1' | 'P2')[]
 ): Promise<{ updated_count: number }> => {
-  const response = await api.patch('/api/v1/qualifications/batch-levels', { ids, levels })
+  const response = await api.put('/api/v1/qualifications/signature-levels', { identity, signature, levels })
   return response.data
 }
 

@@ -22,18 +22,21 @@ from fastapi.responses import StreamingResponse
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel
+from sqlalchemy import func, or_
 from sqlmodel import col as sql_col
 from sqlmodel import select
 
 from app.api.deps import CurrentUser, SessionDep, require_permission
 from app.core.timezone import get_timezone, utcnow
 from app.crud.qualification import (
+    apply_managed_signature_levels,
     create_qualification,
     delete_qualification,
     get_qualification,
     get_qualifications_by_signatures,
     list_qualifications,
     matching_series_names,
+    qualification_signature_key,
     reclassify_qualifications,
     update_qualification,
 )
@@ -47,6 +50,7 @@ from app.models import (
     QualificationInfoPublic,
     QualificationInfosPublic,
     QualificationInfoUpdate,
+    SignatureQualificationLevel,
     SignatureSeriesRule,
     SignatureSeriesRuleInput,
 )
@@ -253,7 +257,7 @@ def download_qualification_template() -> Any:
         "6. 系统会自动提取每行单元格内嵌的图片，并与对应字段关联",
         "7. 支持的图片格式：PNG、JPEG、GIF、BMP、WEBP，单张不超过 10MB",
         "8. 法人证件类型/号码/地址：选填；运营商报备强依赖时再填",
-        "9. 资质级别：选填，可填 P0、P1、P2；多个级别用顿号或逗号分隔。更新已有资质时请保留原行其他字段；填写级别会更新，留空则保留原级别",
+        "9. 资质级别：选填，可填 P0、P1、P2；多个级别用顿号或逗号分隔。更新已有资质时请保留原行其他字段；已在签名资质级别管理中设置的签名以管理级别为准",
         "10. 支持图片的列：单位证件图片、责任人身份证正面/反面、法人身份证正面/反面、签名举证附件、引流号码举证附件、引流链接举证、商标唯一性举证、其他证明图片、经办人现场照片；图片文件建议小于 10MB，支持 PNG、JPEG 格式",
         "11. 同一单位证件号码 + 短信签名视为同一条资质，重复导入会用新数据整行覆盖（导入时间更新为本次）；证件号码为空时按企业名称匹配",
     ]
@@ -301,18 +305,9 @@ def _sync_diversion_short_link(obj: Any) -> None:
         obj.diversion_short_link = legacy_link
 
 
-def _dedup_value(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bool):
-        return "1" if value else "0"
-    return str(value).strip()
-
-
 def _qualification_identity_key(obj: QualificationInfo) -> tuple[str, str]:
     """同一条资质的判定依据：单位证件号码（为空时退回企业名称）+ 短信签名。"""
-    identity = _dedup_value(obj.cert_number) or _dedup_value(obj.enterprise_name)
-    return identity, _dedup_value(obj.sms_signature)
+    return qualification_signature_key(obj)
 
 
 def _load_existing_qualifications(session: SessionDep, library: str = "primary") -> dict[tuple[str, ...], QualificationInfo]:
@@ -599,6 +594,7 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
                         setattr(existing, field_name, getattr(obj, field_name))
                 if not obj.qualification_levels:
                     existing.qualification_levels = kept_levels
+                apply_managed_signature_levels(session, existing)
                 existing.created_at = imported_at
                 existing.updated_at = imported_at
                 existing.import_row_no = row_idx
@@ -634,6 +630,7 @@ def import_qualifications(*, session: SessionDep, file: UploadFile = File(...), 
     for obj in objects:
         obj.signature_series_names = matching_series_names(session, obj.sms_signature, series_rules)
         obj.signature_series = obj.signature_series_names[0] if obj.signature_series_names else None
+        apply_managed_signature_levels(session, obj)
     session.add_all(objects)
     session.flush()
 
@@ -697,6 +694,12 @@ class QualificationBatchDelete(BaseModel):
 
 class QualificationBatchLevels(BaseModel):
     ids: list[uuid.UUID]
+    levels: list[Literal["P0", "P1", "P2"]]
+
+
+class SignatureLevelsUpdate(BaseModel):
+    identity: str
+    signature: str
     levels: list[Literal["P0", "P1", "P2"]]
 
 
@@ -918,6 +921,8 @@ def batch_set_qualification_levels(session: SessionDep, body: QualificationBatch
         sql_col(QualificationInfo.id).in_(body.ids),
         QualificationInfo.archived == False,  # noqa: E712
     )).all()
+    if any(session.get(SignatureQualificationLevel, qualification_signature_key(item)) for item in items):
+        raise HTTPException(status_code=409, detail="已按签名管理的级别请在管理签名资质级别中修改")
     for item in items:
         item.qualification_levels = levels
         session.add(item)
@@ -1133,6 +1138,76 @@ def download_qualification_delete_template() -> Any:
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote('资质批量删除模板.xlsx')}"},
     )
+
+
+def _signature_identity_expr() -> Any:
+    return func.coalesce(
+        func.nullif(func.trim(QualificationInfo.cert_number), ""),
+        func.trim(QualificationInfo.enterprise_name),
+    )
+
+
+@router.get("/signature-levels", dependencies=[read_perm])
+def list_signature_levels(session: SessionDep, search: str = "") -> Any:
+    query = select(QualificationInfo).where(
+        QualificationInfo.archived == False,  # noqa: E712
+        sql_col(QualificationInfo.sms_signature).is_not(None),
+        func.trim(QualificationInfo.sms_signature) != "",
+    )
+    if search.strip():
+        term = f"%{search.strip()}%"
+        query = query.where(or_(
+            sql_col(QualificationInfo.enterprise_name).ilike(term),
+            sql_col(QualificationInfo.cert_number).ilike(term),
+            sql_col(QualificationInfo.sms_signature).ilike(term),
+        ))
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in session.exec(query).all():
+        key = qualification_signature_key(item)
+        group = groups.setdefault(key, {
+            "identity": key[0], "enterprise_name": item.enterprise_name,
+            "signature": key[1], "qualification_levels": [], "qualification_count": 0,
+            "mixed": False,
+        })
+        if group["qualification_count"] and group["qualification_levels"] != item.qualification_levels:
+            group["mixed"] = True
+        group["qualification_count"] += 1
+        group["qualification_levels"] = sorted(set(group["qualification_levels"] + item.qualification_levels))
+    managed_levels = {
+        (item.identity, item.signature): item.levels
+        for item in session.exec(select(SignatureQualificationLevel)).all()
+    }
+    for key, group in groups.items():
+        managed = managed_levels.get(key)
+        if managed is not None:
+            group["qualification_levels"] = managed
+            group["mixed"] = False
+    return sorted(groups.values(), key=lambda group: (group["enterprise_name"], group["signature"]))
+
+
+@router.put("/signature-levels", dependencies=[write_perm])
+def update_signature_levels(session: SessionDep, body: SignatureLevelsUpdate) -> Any:
+    identity, signature = body.identity.strip(), body.signature.strip()
+    if not identity or not signature:
+        raise HTTPException(status_code=400, detail="单位与签名不能为空")
+    items = session.exec(select(QualificationInfo).where(
+        QualificationInfo.archived == False,  # noqa: E712
+        _signature_identity_expr() == identity,
+        func.trim(QualificationInfo.sms_signature) == signature,
+    )).all()
+    if not items:
+        raise HTTPException(status_code=404, detail="未找到对应的报备资质")
+    levels: list[str] = [str(level) for level in dict.fromkeys(body.levels)]
+    managed = session.get(SignatureQualificationLevel, (identity, signature))
+    if managed is None:
+        managed = SignatureQualificationLevel(identity=identity, signature=signature)
+    managed.levels = levels
+    session.add(managed)
+    for item in items:
+        item.qualification_levels = levels
+        session.add(item)
+    session.commit()
+    return {"updated_count": len(items)}
 
 
 @router.get("/{id}", dependencies=[read_perm], response_model=QualificationInfoPublic)

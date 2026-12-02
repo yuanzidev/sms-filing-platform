@@ -13,6 +13,77 @@ from app.core.timezone import get_timezone
 from app.models import FilingSubPortUsage, OperationLog, QualificationInfo, User
 
 
+def test_signature_levels_update_only_matching_enterprise_and_signature(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    marker = uuid.uuid4().hex[:8]
+    signature = f"签名{marker}"
+    enterprise = f"企业{marker}"
+    ids = []
+    for cert_number, sms_signature, business_type in (
+        (f"证件A{marker}", signature, "业务一"),
+        (f"证件A{marker}", signature, "业务二"),
+        (f"证件B{marker}", signature, "业务一"),
+        (f"证件A{marker}", f"其他{signature}", "业务一"),
+    ):
+        response = client.post(
+            f"{settings.API_V1_STR}/qualifications",
+            headers=superuser_token_headers,
+            json={
+                "enterprise_name": enterprise,
+                "cert_number": cert_number,
+                "sms_signature": sms_signature,
+                "business_type": business_type,
+            },
+        )
+        assert response.status_code == 200, response.text
+        ids.append(response.json()["id"])
+
+    response = client.put(
+        f"{settings.API_V1_STR}/qualifications/signature-levels",
+        headers=superuser_token_headers,
+        json={"identity": f"证件A{marker}", "signature": signature, "levels": ["P1"]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["updated_count"] == 2
+
+    rows = [
+        client.get(f"{settings.API_V1_STR}/qualifications/{item_id}", headers=superuser_token_headers).json()
+        for item_id in ids
+    ]
+    assert [row["qualification_levels"] for row in rows] == [["P1"], ["P1"], [], []]
+    assert [row["business_type"] for row in rows] == ["业务一", "业务二", "业务一", "业务一"]
+
+    created = client.post(
+        f"{settings.API_V1_STR}/qualifications",
+        headers=superuser_token_headers,
+        json={"enterprise_name": enterprise, "cert_number": f"证件A{marker}", "sms_signature": signature},
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["qualification_levels"] == ["P1"]
+
+    listed = client.get(
+        f"{settings.API_V1_STR}/qualifications/signature-levels",
+        headers=superuser_token_headers,
+        params={"search": signature},
+    )
+    assert listed.status_code == 200, listed.text
+    matching = [item for item in listed.json() if item["identity"] == f"证件A{marker}" and item["signature"] == signature]
+    assert len(matching) == 1
+    assert matching[0]["qualification_levels"] == ["P1"]
+
+    legacy = client.patch(
+        f"{settings.API_V1_STR}/qualifications/batch-levels",
+        headers=superuser_token_headers,
+        json={"ids": [ids[0]], "levels": ["P0"]},
+    )
+    assert legacy.status_code == 409
+    unchanged = client.get(
+        f"{settings.API_V1_STR}/qualifications/{ids[0]}", headers=superuser_token_headers
+    )
+    assert unchanged.json()["qualification_levels"] == ["P1"]
+
+
 def test_list_qualifications_filter_by_sms_signature(
     client: TestClient, superuser_token_headers: dict[str, str]
 ) -> None:
@@ -691,6 +762,38 @@ def test_import_qualification_levels_and_update_existing(
         headers=superuser_token_headers,
     )
     assert unchanged.json()["qualification_levels"] == ["P1"]
+
+
+def test_import_preserves_managed_signature_levels(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    marker = _unique_marker()
+    name, signature = f"升级企业{marker}", f"升级签名{marker}"
+    created = client.post(
+        f"{settings.API_V1_STR}/qualifications",
+        headers=superuser_token_headers,
+        json={"enterprise_name": name, "sms_signature": signature},
+    )
+    assert created.status_code == 200, created.text
+    updated = client.put(
+        f"{settings.API_V1_STR}/qualifications/signature-levels",
+        headers=superuser_token_headers,
+        json={"identity": name, "signature": signature, "levels": ["P2"]},
+    )
+    assert updated.status_code == 200, updated.text
+    imported = client.post(
+        f"{settings.API_V1_STR}/qualifications/import",
+        headers=superuser_token_headers,
+        files={"file": ("levels.xlsx", _build_xlsx(
+            ["企业名称", "短信签名", "资质级别"], [[name, signature, "P0"]]
+        ))},
+    )
+    assert imported.status_code == 200, imported.text
+    detail = client.get(
+        f"{settings.API_V1_STR}/qualifications/{created.json()['id']}",
+        headers=superuser_token_headers,
+    )
+    assert detail.json()["qualification_levels"] == ["P2"]
 
 
 def test_import_rejects_invalid_qualification_level(

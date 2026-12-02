@@ -14,7 +14,6 @@ import { toast } from 'sonner'
 import * as XLSX from 'xlsx'
 import {
   batchDeleteQualifications,
-  batchSetQualificationLevels,
   classifySignatures,
   deleteQualification,
   downloadQualificationImportErrorReport,
@@ -44,7 +43,6 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -66,6 +64,7 @@ import { ImportDeleteDialog } from './components/import-delete-dialog'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { QualificationDetailDialog } from './components/qualification-detail-dialog'
 import { QualificationDialog } from './components/qualification-dialog'
+import { SignatureLevelsDialog } from './components/signature-levels-dialog'
 
 
 export function QualificationsPage({ library = 'primary' }: { library?: 'primary' | 'backup' }) {
@@ -75,8 +74,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
   const [dialogOpen, setDialogOpen] = useState(false)
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [batchDeleteDialogOpen, setBatchDeleteDialogOpen] = useState(false)
-  const [levelsDialogOpen, setLevelsDialogOpen] = useState(false)
-  const [levelsToSet, setLevelsToSet] = useState<('P0' | 'P1' | 'P2')[]>([])
+  const [signatureLevelsOpen, setSignatureLevelsOpen] = useState(false)
   const [toDelete, setToDelete] = useState<QualificationInfo | undefined>()
   const [importDialogOpen, setImportDialogOpen] = useState(false)
   const [importDeleteOpen, setImportDeleteOpen] = useState(false)
@@ -283,17 +281,6 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
     onError: () => toast.error('批量删除失败'),
   })
 
-  const batchLevelsMutation = useMutation({
-    mutationFn: () => batchSetQualificationLevels(selectedIds, levelsToSet),
-    onSuccess: (result) => {
-      toast.success(`已更新 ${result.updated_count} 条资质级别`)
-      setLevelsDialogOpen(false)
-      setRowSelection({})
-      queryClient.invalidateQueries({ queryKey: ['qualifications'] })
-    },
-    onError: () => toast.error('批量设置级别失败'),
-  })
-
   const columns = useMemo<ColumnDef<QualificationInfo>[]>(
     () => [
       { accessorKey: 'enterprise_name', header: '企业名称' },
@@ -381,7 +368,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
           <div>
             <h2 className='text-2xl font-bold tracking-tight'>{library === 'backup' ? '备用资质库' : '资质管理'}</h2>
             <p className='text-muted-foreground'>
-              {library === 'backup' ? '上传待审核资料；全称和明确规范简称自动划入主库，其余可人工确认' : '查看和管理已划入主库的资质；导入模板末列可填写资质级别'}
+              {library === 'backup' ? '上传待审核资料；全称和明确规范简称自动划入主库，其余可人工确认' : '查看和管理已划入主库的资质；签名资质级别可在上方统一管理'}
             </p>
           </div>
           <div className='flex space-x-2'>
@@ -400,6 +387,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
               } catch { toast.error('清理预览失败') }
             }}>按条件归档</Button>}
             {has('qualification:write') && <Button variant='outline' onClick={() => setRulesOpen(true)}>管理签名系列</Button>}
+            {has('qualification:write') && <Button variant='outline' onClick={() => setSignatureLevelsOpen(true)}>管理签名资质级别</Button>}
             {library === 'backup' && has('qualification:write') && (
               <Button
                 onClick={() => {
@@ -428,11 +416,6 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
                   下载模板
                 </Button>
               </>
-            )}
-            {has('qualification:write') && selectedCount > 0 && (
-              <Button variant='outline' onClick={() => { setLevelsToSet([]); setLevelsDialogOpen(true) }}>
-                设置级别 ({selectedCount})
-              </Button>
             )}
             {library === 'backup' && has('qualification:write') && selectedCount > 0 && (
               <Button variant='outline' onClick={() => setManualPromotionOpen(true)}>人工确认划入 ({selectedCount})</Button>
@@ -676,24 +659,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
         </DialogContent>
       </Dialog>
 
-      <Dialog open={levelsDialogOpen} onOpenChange={setLevelsDialogOpen}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>批量设置资质级别</DialogTitle></DialogHeader>
-          <p className='text-muted-foreground text-sm'>将替换已选 {selectedCount} 条资质的级别；不选任何级别可清除标记。</p>
-          <div className='flex gap-6'>
-            {(['P0', 'P1', 'P2'] as const).map((level) => (
-              <label key={level} className='flex items-center gap-2'>
-                <Checkbox checked={levelsToSet.includes(level)} onCheckedChange={(checked) => setLevelsToSet((current) => checked ? [...current, level] : current.filter((item) => item !== level))} />
-                {level}
-              </label>
-            ))}
-          </div>
-          <div className='flex justify-end gap-2'>
-            <Button variant='outline' onClick={() => setLevelsDialogOpen(false)}>取消</Button>
-            <Button disabled={!selectedCount || batchLevelsMutation.isPending} onClick={() => batchLevelsMutation.mutate()}>保存</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <SignatureLevelsDialog open={signatureLevelsOpen} onOpenChange={setSignatureLevelsOpen} />
 
       <AlertDialog open={cleanupCount !== null} onOpenChange={(open) => { if (!open) { setCleanupCount(null); setCleanupIds([]) } }}>
         <AlertDialogContent>

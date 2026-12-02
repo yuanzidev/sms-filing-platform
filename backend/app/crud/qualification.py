@@ -10,6 +10,7 @@ from app.models import (
     QualificationInfo,
     QualificationInfoCreate,
     QualificationInfoUpdate,
+    SignatureQualificationLevel,
     SignatureSeriesRule,
 )
 from app.services.qualification_compliance import auto_compliance_reason
@@ -25,6 +26,18 @@ def matching_series_names(
     matches = [rule for rule in rules if rule.pattern in signature]
     matches.sort(key=lambda rule: (-len(rule.pattern), rule.pattern))
     return list(dict.fromkeys(rule.series_name for rule in matches))
+
+
+def qualification_signature_key(item: QualificationInfo) -> tuple[str, str]:
+    return (item.cert_number or "").strip() or item.enterprise_name.strip(), (item.sms_signature or "").strip()
+
+
+def apply_managed_signature_levels(session: Session, item: QualificationInfo) -> None:
+    identity, signature = qualification_signature_key(item)
+    if signature:
+        managed = session.get(SignatureQualificationLevel, (identity, signature))
+        if managed:
+            item.qualification_levels = managed.levels
 
 
 def reclassify_qualifications(session: Session) -> None:
@@ -120,6 +133,7 @@ def create_qualification(
         db_obj.library = "primary"
     db_obj.signature_series_names = matching_series_names(session, db_obj.sms_signature)
     db_obj.signature_series = db_obj.signature_series_names[0] if db_obj.signature_series_names else None
+    apply_managed_signature_levels(session, db_obj)
     session.add(db_obj)
     session.commit()
     session.refresh(db_obj)
@@ -137,6 +151,7 @@ def update_qualification(
         db_obj.library = "primary"
     db_obj.signature_series_names = matching_series_names(session, db_obj.sms_signature)
     db_obj.signature_series = db_obj.signature_series_names[0] if db_obj.signature_series_names else None
+    apply_managed_signature_levels(session, db_obj)
     session.add(db_obj)
     session.commit()
     session.refresh(db_obj)
