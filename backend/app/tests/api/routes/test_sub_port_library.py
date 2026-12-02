@@ -334,6 +334,9 @@ def test_download_template(
             "运营商",
             "命名",
         "是否四类",
+        "是否包含Chatbot注册",
+        "Chatbot描述信息",
+        "Chatbot分类",
         "其他举证图片",
         "子端口失败原因",
     ]
@@ -944,6 +947,51 @@ def test_export_embeds_attachment_instead_of_dispimg_formula(
         ).one()
         session.delete(attachment)
         session.commit()
+
+
+def test_sub_port_chatbot_fields_import_and_filter(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    group = _create_group([("sms_signature", "短信签名")])
+    marker = uuid.uuid4().hex[:8]
+    main = f"10695{marker[:5]}"
+    content = _build_excel(
+        ["主端口号", "子端口号", "状态", "短信签名", "是否包含chatbot注册", "Chatbot描述信息", "Chatbot分类"],
+        [
+            [main, f"501{marker[:4]}", "在线", f"联通A{marker}", "是", "5G测试描述", "信息传输、软件和信息技术服务业"],
+            [main, f"502{marker[:4]}", "在线", f"联通B{marker}", "否", "", ""],
+            [main, f"503{marker[:4]}", "在线", f"联通C{marker}", "", "", ""],
+        ],
+    )
+    imported = _import_file(client, superuser_token_headers, content, group["id"])
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["success_count"] == 3
+
+    yes_rows = client.get(
+        f"{settings.API_V1_STR}/sub-port-library",
+        headers=superuser_token_headers,
+        params={"main_port_number": main, "has_chatbot_registration": "是"},
+    ).json()
+    assert yes_rows["total"] == 1
+    assert yes_rows["data"][0]["field_values"]["chatbot_description"] == "5G测试描述"
+    assert yes_rows["data"][0]["field_values"]["chatbot_category"] == "信息传输、软件和信息技术服务业"
+
+    no_rows = client.get(
+        f"{settings.API_V1_STR}/sub-port-library",
+        headers=superuser_token_headers,
+        params={"main_port_number": main, "has_chatbot_registration": "否"},
+    ).json()
+    assert no_rows["total"] == 1
+    assert no_rows["data"][0]["sub_port_number"] == f"502{marker[:4]}"
+
+    empty_rows = client.get(
+        f"{settings.API_V1_STR}/sub-port-library",
+        headers=superuser_token_headers,
+        params={"main_port_number": main, "has_chatbot_registration": "__empty__"},
+    ).json()
+    assert empty_rows["total"] == 1
+    assert empty_rows["data"][0]["sub_port_number"] == f"503{marker[:4]}"
+
 
 
 def test_manual_crud_and_batch_delete(

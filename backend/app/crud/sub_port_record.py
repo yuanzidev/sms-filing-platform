@@ -26,6 +26,7 @@ def list_sub_port_records(
     sub_port_numbers: list[str] | None = None,
     sms_signatures: list[str] | None = None,
     is_four_category: str | None = None,
+    has_chatbot_registration: str | None = None,
     carrier: str | None = None,
     resource_name: str | None = None,
     ids: list[uuid.UUID] | None = None,
@@ -76,6 +77,13 @@ def list_sub_port_records(
             or_(four_category.is_(None), four_category == "")
             if is_four_category == "__empty__"
             else four_category == is_four_category
+        )
+    if has_chatbot_registration:
+        chatbot_reg = SubPortRecord.field_values["has_chatbot_registration"].as_string()
+        query = query.where(
+            or_(chatbot_reg.is_(None), chatbot_reg == "")
+            if has_chatbot_registration == "__empty__"
+            else chatbot_reg == has_chatbot_registration
         )
     if resource_name:
         query = query.where(

@@ -61,6 +61,7 @@ export const getSubPortRecords = async (params?: {
   sub_port_numbers?: string[]
   sms_signatures?: string[]
   is_four_category?: string
+  has_chatbot_registration?: string
   carrier?: string
   resource_name?: string
 }): Promise<SubPortRecordsResponse> => {
@@ -98,6 +99,7 @@ export const downloadSubPortRecords = async (params: {
   sub_port_numbers?: string[]
   sms_signatures?: string[]
   is_four_category?: string
+  has_chatbot_registration?: string
   carrier?: string
   resource_name?: string
   ids?: string[]
@@ -114,6 +116,7 @@ export const downloadSubPortRecords = async (params: {
       sub_port_numbers: params.sub_port_numbers,
       sms_signatures: params.sms_signatures,
       is_four_category: params.is_four_category,
+      has_chatbot_registration: params.has_chatbot_registration,
       carrier: params.carrier,
       resource_name: params.resource_name,
       ids: params.ids?.join(',') || undefined,

@@ -16,6 +16,21 @@ const SUPPLEMENTAL_FIELDS: SubPortLibraryField[] = [
   { field_name: 'resource_name', field_label: '命名', sort_order: 9_999 },
   { field_name: 'is_four_category', field_label: '是否四类', sort_order: 9_999 },
   {
+    field_name: 'has_chatbot_registration',
+    field_label: '是否包含Chatbot注册',
+    sort_order: 9_999.1,
+  },
+  {
+    field_name: 'chatbot_description',
+    field_label: 'Chatbot描述信息',
+    sort_order: 9_999.2,
+  },
+  {
+    field_name: 'chatbot_category',
+    field_label: 'Chatbot分类',
+    sort_order: 9_999.3,
+  },
+  {
     field_name: 'other_proof',
     field_label: '其他举证图片',
     sort_order: 10_000,

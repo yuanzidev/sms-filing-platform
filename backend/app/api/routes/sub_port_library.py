@@ -1,6 +1,7 @@
 """子端口库 API 路由。"""
 
 import io
+import re
 import uuid
 from datetime import date, datetime
 from typing import Any
@@ -68,6 +69,9 @@ SUPPLEMENTAL_FIELDS = (
     ("carrier", "运营商"),
     ("resource_name", "命名"),
     ("is_four_category", "是否四类"),
+    ("has_chatbot_registration", "是否包含Chatbot注册"),
+    ("chatbot_description", "Chatbot描述信息"),
+    ("chatbot_category", "Chatbot分类"),
     ("other_proof", "其他举证图片"),
     ("sub_port_failure_reason", "子端口失败原因"),
 )
@@ -183,13 +187,17 @@ def _template_headers(group: ExportGroup) -> list[str]:
     return headers
 
 
+def _normalize_header(header: str) -> str:
+    return re.sub(r"\s+", "", header).lower()
+
+
 def _header_to_field(group: ExportGroup) -> dict[str, str]:
-    """表头文本 -> 数据键（固定列 + 字段组字段 label）。"""
+    """表头文本（归一化） -> 数据键（固定列 + 字段组字段 label）。"""
     mapping: dict[str, str] = {}
     for header in FIXED_HEADERS:
-        mapping.setdefault(header, header)
+        mapping.setdefault(_normalize_header(header), header)
     for name, label in _sub_port_value_fields(group):
-        mapping.setdefault(label, name)
+        mapping.setdefault(_normalize_header(label), name)
     return mapping
 
 
@@ -213,8 +221,9 @@ def _parse_sub_port_excel(
 
     col_map: dict[str, int] = {}
     for col_idx, header in enumerate(headers):
-        if header in header_to_field:
-            col_map.setdefault(header_to_field[header], col_idx)
+        norm = _normalize_header(header)
+        if norm in header_to_field:
+            col_map.setdefault(header_to_field[norm], col_idx)
 
     for required in ("主端口号", "子端口号"):
         if required not in col_map:
@@ -459,16 +468,20 @@ def preview_import(
     )
 
     header_to_field = _header_to_field(group)
-    recognized_headers = [h for h in headers if h and h in header_to_field]
+    recognized_headers = [
+        h for h in headers if h and _normalize_header(h) in header_to_field
+    ]
     unrecognized = [
-        h for h in headers if h and h not in header_to_field and h not in ("", "None")
+        h
+        for h in headers
+        if h and _normalize_header(h) not in header_to_field and h not in ("", "None")
     ]
 
     preview_rows = []
     for record in records[:5]:
         row_data: dict[str, str] = {}
         for header in recognized_headers:
-            key = header_to_field[header]
+            key = header_to_field[_normalize_header(header)]
             if key == "主端口号":
                 row_data[header] = record["main_port_number"]
             elif key == "子端口号":
@@ -770,6 +783,7 @@ def read_sub_port_records(
     sub_port_numbers: list[str] | None = Query(None),
     sms_signatures: list[str] | None = Query(None),
     is_four_category: str | None = None,
+    has_chatbot_registration: str | None = None,
     carrier: str | None = None,
     resource_name: str | None = None,
 ) -> Any:
@@ -784,6 +798,7 @@ def read_sub_port_records(
         sub_port_numbers=sub_port_numbers,
         sms_signatures=sms_signatures,
         is_four_category=is_four_category,
+        has_chatbot_registration=has_chatbot_registration,
         carrier=carrier,
         resource_name=resource_name,
     )
@@ -803,6 +818,7 @@ def export_sub_port_records(
     sub_port_numbers: list[str] | None = Query(None),
     sms_signatures: list[str] | None = Query(None),
     is_four_category: str | None = None,
+    has_chatbot_registration: str | None = None,
     carrier: str | None = None,
     resource_name: str | None = None,
     ids: str | None = None,
@@ -833,6 +849,7 @@ def export_sub_port_records(
         sub_port_numbers=sub_port_numbers,
         sms_signatures=sms_signatures,
         is_four_category=is_four_category,
+        has_chatbot_registration=has_chatbot_registration,
         carrier=carrier,
         resource_name=resource_name,
         ids=selected_ids,

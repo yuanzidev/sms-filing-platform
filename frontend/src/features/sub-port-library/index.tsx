@@ -96,6 +96,7 @@ export function SubPortLibraryPage() {
   const [keyword, setKeyword] = useState('')
   const [statusFilter, setStatusFilter] = useState('__all__')
   const [fourCategoryFilter, setFourCategoryFilter] = useState('__all__')
+  const [chatbotRegFilter, setChatbotRegFilter] = useState('__all__')
   const [carrierFilter, setCarrierFilter] = useState('__auto__')
   const [mainPortFilter, setMainPortFilter] = useState('')
   const [subPortFilter, setSubPortFilter] = useState('')
@@ -180,6 +181,8 @@ export function SubPortLibraryPage() {
     status: statusFilter !== '__all__' ? statusFilter : undefined,
     is_four_category:
       fourCategoryFilter !== '__all__' ? fourCategoryFilter : undefined,
+    has_chatbot_registration:
+      chatbotRegFilter !== '__all__' ? chatbotRegFilter : undefined,
     carrier: selectedCarrier !== '__all__' ? selectedCarrier : undefined,
     main_port_number: mainPortFilter || undefined,
     sub_port_number: subPortFilter || undefined,
@@ -272,6 +275,7 @@ export function SubPortLibraryPage() {
         keyword: filters.keyword,
         status: filters.status,
         is_four_category: filters.is_four_category,
+        has_chatbot_registration: filters.has_chatbot_registration,
         carrier: filters.carrier,
         main_port_number: filters.main_port_number,
         sub_port_number: filters.sub_port_number,
@@ -294,33 +298,44 @@ export function SubPortLibraryPage() {
       {
         accessorKey: 'main_port_number',
         header: '主端口号',
+        meta: { className: 'w-[1%] whitespace-nowrap pr-2' },
         cell: ({ row }) => (
-          <div className='flex items-center gap-2'>
+          <div className='flex items-center gap-1 whitespace-nowrap'>
             <span>{row.original.main_port_number || '-'}</span>
             {has('sub_port:write') && (
               <Button
                 type='button'
                 size='sm'
                 variant='ghost'
+                className='text-muted-foreground hover:text-foreground h-6 px-1.5 text-xs'
                 onClick={() => {
                   setNamingRecord(row.original)
                   setMainPortName(row.original.field_values.resource_name || '')
                   setMainPortCarrier(row.original.field_values.carrier || '')
                 }}
-              >命名</Button>
+              >
+                命名
+              </Button>
             )}
           </div>
         ),
       },
-      { id: 'resource_name_front', header: '命名', cell: ({ row }) => row.original.field_values.resource_name || '-' },
+      {
+        id: 'resource_name_front',
+        header: '命名',
+        meta: { className: 'w-[1%] whitespace-nowrap pl-1 pr-3 text-xs' },
+        cell: ({ row }) => row.original.field_values.resource_name || '-',
+      },
       {
         accessorKey: 'sub_port_number',
         header: '子端口号',
+        meta: { className: 'whitespace-nowrap' },
         cell: ({ getValue }) => getValue() || '-',
       },
       {
         accessorKey: 'status',
         header: '状态',
+        meta: { className: 'whitespace-nowrap' },
         cell: ({ getValue }) => (
           <StatusTag
             status={getValue() as string}
@@ -585,6 +600,26 @@ export function SubPortLibraryPage() {
             </Select>
           </div>
           <div className='flex flex-col gap-1'>
+            <label className='text-muted-foreground text-sm'>Chatbot注册</label>
+            <Select
+              value={chatbotRegFilter}
+              onValueChange={(value) => {
+                setChatbotRegFilter(value)
+                setPage(1)
+              }}
+            >
+              <SelectTrigger className='w-32'>
+                <SelectValue placeholder='全部' />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='__all__'>全部</SelectItem>
+                <SelectItem value='是'>是</SelectItem>
+                <SelectItem value='否'>否</SelectItem>
+                <SelectItem value='__empty__'>未填写</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className='flex flex-col gap-1'>
             <label className='text-muted-foreground text-sm'>运营商</label>
             <Select value={selectedCarrier} onValueChange={(value) => { setCarrierFilter(value); setPage(1) }}>
               <SelectTrigger className='w-32'><SelectValue /></SelectTrigger>
@@ -667,6 +702,7 @@ export function SubPortLibraryPage() {
                 setKeyword('')
                 setStatusFilter('__all__')
                 setFourCategoryFilter('__all__')
+                setChatbotRegFilter('__all__')
                 setCarrierFilter('__auto__')
                 setMainPortFilter('')
                 setSubPortFilter('')

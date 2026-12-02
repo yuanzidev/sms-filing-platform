@@ -8,6 +8,7 @@ import {
   getSortedRowModel,
   useReactTable,
 } from '@tanstack/react-table'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -132,7 +133,10 @@ export function DataTable<TData, TValue>({
                   </TableHead>
                 )}
                 {headerGroup.headers.map((header) => (
-                  <TableHead key={header.id} className='h-11 px-3'>
+                  <TableHead
+                    key={header.id}
+                    className={cn('h-11 px-3', header.column.columnDef.meta?.className)}
+                  >
                     {header.isPlaceholder
                       ? null
                       : flexRender(
@@ -162,7 +166,10 @@ export function DataTable<TData, TValue>({
                     </TableCell>
                   )}
                   {row.getVisibleCells().map((cell) => (
-                    <TableCell key={cell.id} className='px-3 py-3'>
+                    <TableCell
+                      key={cell.id}
+                      className={cn('px-3 py-3', cell.column.columnDef.meta?.className)}
+                    >
                       {flexRender(
                         cell.column.columnDef.cell,
                         cell.getContext()
