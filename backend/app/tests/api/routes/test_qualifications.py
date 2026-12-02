@@ -68,7 +68,7 @@ def test_signature_levels_update_only_matching_enterprise_and_signature(
         params={"search": signature},
     )
     assert listed.status_code == 200, listed.text
-    matching = [item for item in listed.json() if item["identity"] == f"证件A{marker}" and item["signature"] == signature]
+    matching = [item for item in listed.json()["data"] if item["identity"] == f"证件A{marker}" and item["signature"] == signature]
     assert len(matching) == 1
     assert matching[0]["qualification_levels"] == ["P1"]
 
@@ -82,6 +82,93 @@ def test_signature_levels_update_only_matching_enterprise_and_signature(
         f"{settings.API_V1_STR}/qualifications/{ids[0]}", headers=superuser_token_headers
     )
     assert unchanged.json()["qualification_levels"] == ["P1"]
+
+
+def test_signature_levels_list_is_paginated(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    marker = uuid.uuid4().hex[:8]
+    for index in range(3):
+        response = client.post(
+            f"{settings.API_V1_STR}/qualifications",
+            headers=superuser_token_headers,
+            json={"enterprise_name": f"分页企业{marker}-{index}", "sms_signature": f"签名{marker}-{index}"},
+        )
+        assert response.status_code == 200, response.text
+    first = client.get(
+        f"{settings.API_V1_STR}/qualifications/signature-levels",
+        headers=superuser_token_headers,
+        params={"search": marker, "page": 1, "page_size": 2},
+    )
+    second = client.get(
+        f"{settings.API_V1_STR}/qualifications/signature-levels",
+        headers=superuser_token_headers,
+        params={"search": marker, "page": 2, "page_size": 2},
+    )
+    assert first.status_code == second.status_code == 200
+    assert first.json()["total"] == second.json()["total"] == 3
+    assert len(first.json()["data"]) == 2
+    assert len(second.json()["data"]) == 1
+    assert {row["signature"] for row in first.json()["data"]}.isdisjoint(
+        {row["signature"] for row in second.json()["data"]}
+    )
+
+
+def test_signature_levels_batch_preview_and_apply(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    marker = uuid.uuid4().hex[:8]
+    name, signature = f"批量企业{marker}", f"批量签名{marker}"
+    ids = []
+    for business_type in ("业务一", "业务二"):
+        response = client.post(
+            f"{settings.API_V1_STR}/qualifications",
+            headers=superuser_token_headers,
+            json={"enterprise_name": name, "sms_signature": signature, "business_type": business_type},
+        )
+        assert response.status_code == 200, response.text
+        ids.append(response.json()["id"])
+    rows = [{"enterprise_name": name, "signature": signature, "levels": "P1、P2"}]
+    base = f"{settings.API_V1_STR}/qualifications/signature-levels/batch"
+    preview = client.post(f"{base}/preview", headers=superuser_token_headers, json={"rows": rows})
+    assert preview.status_code == 200, preview.text
+    assert preview.json() == {"matched_count": 1, "qualification_count": 2, "errors": []}
+    before = client.get(f"{settings.API_V1_STR}/qualifications/{ids[0]}", headers=superuser_token_headers)
+    assert before.json()["qualification_levels"] == []
+    applied = client.post(base, headers=superuser_token_headers, json={"rows": rows})
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["updated_count"] == 2
+    for item_id in ids:
+        detail = client.get(f"{settings.API_V1_STR}/qualifications/{item_id}", headers=superuser_token_headers)
+        assert detail.json()["qualification_levels"] == ["P1", "P2"]
+
+
+def test_signature_levels_batch_rejects_unmatched_without_partial_update(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    marker = uuid.uuid4().hex[:8]
+    name, signature = f"校验企业{marker}", f"校验签名{marker}"
+    created = client.post(
+        f"{settings.API_V1_STR}/qualifications",
+        headers=superuser_token_headers,
+        json={"enterprise_name": name, "sms_signature": signature},
+    )
+    assert created.status_code == 200, created.text
+    rows = [
+        {"enterprise_name": name, "signature": signature, "levels": "P2"},
+        {"enterprise_name": f"不存在{marker}", "signature": signature, "levels": "P0"},
+    ]
+    base = f"{settings.API_V1_STR}/qualifications/signature-levels/batch"
+    preview = client.post(f"{base}/preview", headers=superuser_token_headers, json={"rows": rows})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["matched_count"] == 1
+    assert preview.json()["errors"] == [{"row": 3, "reason": "未找到对应的报备资质"}]
+    applied = client.post(base, headers=superuser_token_headers, json={"rows": rows})
+    assert applied.status_code == 400
+    unchanged = client.get(
+        f"{settings.API_V1_STR}/qualifications/{created.json()['id']}", headers=superuser_token_headers
+    )
+    assert unchanged.json()["qualification_levels"] == []
 
 
 def test_list_qualifications_filter_by_sms_signature(

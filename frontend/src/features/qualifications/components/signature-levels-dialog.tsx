@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -10,6 +10,7 @@ import {
   setSignatureQualificationLevels,
   type SignatureQualificationLevel,
 } from '@/lib/api/qualifications'
+import { SignatureLevelsImport } from './signature-levels-import'
 
 type Level = 'P0' | 'P1' | 'P2'
 
@@ -18,20 +19,19 @@ export function SignatureLevelsDialog({ open, onOpenChange }: {
   onOpenChange: (open: boolean) => void
 }) {
   const queryClient = useQueryClient()
+  const [searchInput, setSearchInput] = useState('')
   const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [importMode, setImportMode] = useState(false)
   const [selected, setSelected] = useState<SignatureQualificationLevel | null>(null)
   const [levels, setLevels] = useState<Level[]>([])
-  const { data: groups = [], isLoading } = useQuery({
-    queryKey: ['signature-qualification-levels'],
-    queryFn: getSignatureQualificationLevels,
-    enabled: open,
+  const { data, isLoading } = useQuery({
+    queryKey: ['signature-qualification-levels', search, page],
+    queryFn: () => getSignatureQualificationLevels({ search, page, page_size: 20 }),
+    enabled: open && !importMode,
   })
-  const filtered = useMemo(() => {
-    const term = search.trim().toLowerCase()
-    return term ? groups.filter((item) =>
-      [item.enterprise_name, item.identity, item.signature].some((value) => value.toLowerCase().includes(term))
-    ) : groups
-  }, [groups, search])
+  const groups = data?.data ?? []
+  const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / 20))
   const save = useMutation({
     mutationFn: () => setSignatureQualificationLevels(selected!.identity, selected!.signature, levels),
     onSuccess: (result) => {
@@ -44,12 +44,20 @@ export function SignatureLevelsDialog({ open, onOpenChange }: {
   })
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { onOpenChange(next); if (!next) setSelected(null) }}>
+    <Dialog open={open} onOpenChange={(next) => { onOpenChange(next); if (!next) { setSelected(null); setImportMode(false) } }}>
       <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-3xl'>
         <DialogHeader><DialogTitle>管理签名资质级别</DialogTitle></DialogHeader>
         <p className='text-muted-foreground text-sm'>按单位证件号码和签名统一设置级别；没有证件号码时按企业名称匹配。同组所有报备资质会同步更新，其他信息不变。</p>
-        <Input aria-label='搜索企业或签名' placeholder='搜索企业名称、证件号码或签名' value={search} onChange={(event) => setSearch(event.target.value)} />
-        {selected ? (
+        {importMode ? (
+          <SignatureLevelsImport
+            onBack={() => setImportMode(false)}
+            onDone={() => {
+              queryClient.invalidateQueries({ queryKey: ['signature-qualification-levels'] })
+              queryClient.invalidateQueries({ queryKey: ['qualifications'] })
+              setImportMode(false)
+            }}
+          />
+        ) : selected ? (
           <div className='space-y-4 rounded-md border p-4'>
             <div className='text-sm font-medium'>{selected.enterprise_name} · {selected.signature}</div>
             <p className='text-muted-foreground text-xs'>将更新 {selected.qualification_count} 条报备资质；不勾选可清除级别。</p>
@@ -67,10 +75,18 @@ export function SignatureLevelsDialog({ open, onOpenChange }: {
             </div>
           </div>
         ) : (
-          <div className='max-h-[50vh] space-y-1 overflow-y-auto'>
+          <div className='space-y-3'>
+            <div className='flex gap-2'>
+              <form className='flex flex-1 gap-2' onSubmit={(event) => { event.preventDefault(); setPage(1); setSearch(searchInput.trim()) }}>
+                <Input aria-label='搜索企业或签名' placeholder='搜索企业名称、证件号码或签名' value={searchInput} onChange={(event) => setSearchInput(event.target.value)} />
+                <Button type='submit' variant='outline'>搜索</Button>
+              </form>
+              <Button onClick={() => setImportMode(true)}>批量导入</Button>
+            </div>
+            <div className='max-h-[45vh] space-y-1 overflow-y-auto'>
             {isLoading && <p className='text-muted-foreground py-4 text-center text-sm'>加载中…</p>}
-            {!isLoading && filtered.length === 0 && <p className='text-muted-foreground py-4 text-center text-sm'>没有匹配的签名</p>}
-            {filtered.map((item) => (
+            {!isLoading && groups.length === 0 && <p className='text-muted-foreground py-4 text-center text-sm'>没有匹配的签名</p>}
+            {groups.map((item) => (
               <div key={`${item.identity}:${item.signature}`} className='flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm'>
                 <div className='min-w-0'>
                   <div className='truncate font-medium'>{item.enterprise_name} · {item.signature}</div>
@@ -82,6 +98,14 @@ export function SignatureLevelsDialog({ open, onOpenChange }: {
                 </div>
               </div>
             ))}
+            </div>
+            <div className='flex items-center justify-between text-sm'>
+              <span className='text-muted-foreground'>共 {data?.total ?? 0} 个签名 · 第 {page}/{totalPages} 页</span>
+              <div className='flex gap-2'>
+                <Button size='sm' variant='outline' disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>上一页</Button>
+                <Button size='sm' variant='outline' disabled={page >= totalPages} onClick={() => setPage((current) => current + 1)}>下一页</Button>
+              </div>
+            </div>
           </div>
         )}
       </DialogContent>

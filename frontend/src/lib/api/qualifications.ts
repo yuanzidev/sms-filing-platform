@@ -95,8 +95,19 @@ export interface SignatureQualificationLevel {
   mixed: boolean
 }
 
-export const getSignatureQualificationLevels = async (): Promise<SignatureQualificationLevel[]> => {
-  const response = await api.get('/api/v1/qualifications/signature-levels')
+export interface SignatureQualificationLevelsPage {
+  data: SignatureQualificationLevel[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export const getSignatureQualificationLevels = async (params: {
+  search: string
+  page: number
+  page_size: number
+}): Promise<SignatureQualificationLevelsPage> => {
+  const response = await api.get('/api/v1/qualifications/signature-levels', { params })
   return response.data
 }
 
@@ -106,6 +117,34 @@ export const setSignatureQualificationLevels = async (
   levels: ('P0' | 'P1' | 'P2')[]
 ): Promise<{ updated_count: number }> => {
   const response = await api.put('/api/v1/qualifications/signature-levels', { identity, signature, levels })
+  return response.data
+}
+
+export interface SignatureLevelsImportRow {
+  row_number: number
+  enterprise_name: string
+  cert_number: string
+  signature: string
+  levels: string
+}
+
+export interface SignatureLevelsPreview {
+  matched_count: number
+  qualification_count: number
+  errors: { row: number; reason: string }[]
+}
+
+export const previewSignatureLevelsImport = async (
+  rows: SignatureLevelsImportRow[]
+): Promise<SignatureLevelsPreview> => {
+  const response = await api.post('/api/v1/qualifications/signature-levels/batch/preview', { rows })
+  return response.data
+}
+
+export const applySignatureLevelsImport = async (
+  rows: SignatureLevelsImportRow[]
+): Promise<{ updated_count: number }> => {
+  const response = await api.post('/api/v1/qualifications/signature-levels/batch', { rows })
   return response.data
 }
 
