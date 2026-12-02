@@ -63,8 +63,7 @@ const queryClient = new QueryClient({
           }
         }
         if (status === 500) {
-          toast.error('Internal Server Error!')
-          router.navigate({ to: '/500' })
+          toast.error('数据加载失败，请稍后重试', { id: 'query-server-error' })
         }
       }
     },
