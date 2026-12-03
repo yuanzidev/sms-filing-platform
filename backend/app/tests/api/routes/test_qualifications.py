@@ -159,7 +159,7 @@ def test_signature_levels_batch_preview_and_apply(
         assert detail.json()["qualification_levels"] == ["P1", "P2"]
 
 
-def test_signature_levels_batch_rejects_unmatched_without_partial_update(
+def test_signature_levels_batch_skips_unmatched_and_updates_valid(
     client: TestClient, superuser_token_headers: dict[str, str]
 ) -> None:
     marker = uuid.uuid4().hex[:8]
@@ -179,12 +179,25 @@ def test_signature_levels_batch_rejects_unmatched_without_partial_update(
     assert preview.status_code == 200, preview.text
     assert preview.json()["matched_count"] == 1
     assert preview.json()["errors"] == [{"row": 3, "reason": "未找到对应的报备资质"}]
+
     applied = client.post(base, headers=superuser_token_headers, json={"rows": rows})
-    assert applied.status_code == 400
-    unchanged = client.get(
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["updated_count"] == 1
+    assert applied.json()["matched_count"] == 1
+    assert applied.json()["skipped_count"] == 1
+    assert applied.json()["errors"] == [{"row": 3, "reason": "未找到对应的报备资质"}]
+    updated = client.get(
         f"{settings.API_V1_STR}/qualifications/{created.json()['id']}", headers=superuser_token_headers
     )
-    assert unchanged.json()["qualification_levels"] == []
+    assert updated.json()["qualification_levels"] == ["P2"]
+
+    # 全部为无效行时拒绝提交
+    all_invalid = client.post(
+        base,
+        headers=superuser_token_headers,
+        json={"rows": [{"signature": f"不存在{marker}", "levels": "P0"}]},
+    )
+    assert all_invalid.status_code == 400
 
 
 def test_list_qualifications_filter_by_sms_signature(

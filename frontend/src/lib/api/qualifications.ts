@@ -140,7 +140,12 @@ export const previewSignatureLevelsImport = async (
 
 export const applySignatureLevelsImport = async (
   rows: SignatureLevelsImportRow[]
-): Promise<{ updated_count: number }> => {
+): Promise<{
+  updated_count: number
+  matched_count?: number
+  skipped_count?: number
+  errors?: { row: number; reason: string }[]
+}> => {
   const response = await api.post('/api/v1/qualifications/signature-levels/batch', { rows })
   return response.data
 }

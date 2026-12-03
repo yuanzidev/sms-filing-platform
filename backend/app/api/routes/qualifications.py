@@ -1662,8 +1662,11 @@ def preview_signature_levels_batch(session: SessionDep, body: SignatureLevelsBat
 @router.post("/signature-levels/batch", dependencies=[write_perm])
 def apply_signature_levels_batch(session: SessionDep, body: SignatureLevelsBatch) -> Any:
     prepared, errors = _prepare_signature_levels_batch(session, body)
-    if errors:
-        raise HTTPException(status_code=400, detail={"errors": errors})
+    if not prepared:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "没有可保存的有效签名记录", "errors": errors},
+        )
     updated_count = 0
     for signature, levels, items in prepared:
         managed = session.get(GlobalSignatureLevel, signature)
@@ -1676,7 +1679,12 @@ def apply_signature_levels_batch(session: SessionDep, body: SignatureLevelsBatch
             session.add(item)
         updated_count += len(items)
     session.commit()
-    return {"updated_count": updated_count}
+    return {
+        "updated_count": updated_count,
+        "matched_count": len(prepared),
+        "skipped_count": len(errors),
+        "errors": errors,
+    }
 
 
 @router.put("/signature-levels", dependencies=[write_perm])

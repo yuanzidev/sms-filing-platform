@@ -78,7 +78,12 @@ export function SignatureLevelsImport({ onDone, onBack }: {
     setError('')
     try {
       const result = await applySignatureLevelsImport(rows)
-      toast.success(`已更新 ${result.updated_count} 条报备资质的级别`)
+      const skipped = result.skipped_count ?? 0
+      toast.success(
+        skipped > 0
+          ? `已更新 ${result.updated_count} 条报备资质的级别，自动剔除 ${skipped} 行`
+          : `已更新 ${result.updated_count} 条报备资质的级别`
+      )
       onDone()
     } catch {
       setPreview(null)
@@ -90,14 +95,17 @@ export function SignatureLevelsImport({ onDone, onBack }: {
 
   return (
     <div className='space-y-4'>
-      <p className='text-muted-foreground text-sm'>只按短信签名匹配已有资质。级别可填 P0、P1、P2，多个用顿号分隔；只更新级别。预览有错误时整批不会保存。</p>
+      <p className='text-muted-foreground text-sm'>只按短信签名匹配已有资质。级别可填 P0、P1、P2，多个用顿号分隔；只更新级别。有错误或未匹配的行将自动剔除，仅保存已匹配的有效签名。</p>
       <Button variant='outline' onClick={downloadTemplate}>下载 Excel 模板</Button>
-      <Input type='file' accept='.xlsx,.xls' aria-label='选择签名资质级别表格' onChange={(event) => readFile(event.target.files?.[0])} />
+      <Input type='file' accept='.xlsx,.xls,.xlsm' aria-label='选择签名资质级别表格' onChange={(event) => readFile(event.target.files?.[0])} />
       {fileName && <p className='text-muted-foreground text-xs'>{fileName} · {rows.length} 行数据</p>}
       {error && <p className='text-destructive text-sm'>{error}</p>}
       {preview && (
         <div className='space-y-2 rounded-md border p-3 text-sm'>
-          <p>匹配 {preview.matched_count} 个签名，涉及 {preview.qualification_count} 条报备资质；错误 {preview.errors.length} 行。</p>
+          <p>
+            匹配 {preview.matched_count} 个签名，涉及 {preview.qualification_count} 条报备资质
+            {preview.errors.length > 0 ? `；将自动剔除 ${preview.errors.length} 行。` : '；无错误。'}
+          </p>
           {preview.errors.length > 0 && (
             <div className='text-destructive max-h-40 overflow-y-auto text-xs'>
               {preview.errors.map((item) => <div key={item.row}>第 {item.row} 行：{item.reason}</div>)}
@@ -108,7 +116,7 @@ export function SignatureLevelsImport({ onDone, onBack }: {
       <div className='flex justify-end gap-2'>
         <Button variant='outline' onClick={onBack}>返回列表</Button>
         <Button variant='outline' disabled={!rows.length || busy} onClick={runPreview}>预览导入</Button>
-        <Button disabled={!preview || preview.errors.length > 0 || busy} onClick={apply}>确认导入</Button>
+        <Button disabled={!preview || preview.matched_count === 0 || busy} onClick={apply}>确认导入</Button>
       </div>
     </div>
   )
