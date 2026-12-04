@@ -63,6 +63,7 @@ def dashboard_recent_changes(session: SessionDep, limit: int = Query(10, ge=1, l
             FilingTaskPublic(
                 id=t.id,
                 task_name=t.task_name,
+                library=t.library,
                 qualification_count=t.qualification_count,
                 port_count=t.port_count,
                 export_group_name=export_group_name,

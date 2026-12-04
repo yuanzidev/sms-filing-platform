@@ -34,8 +34,15 @@ interface Props {
 }
 
 function extractErrorDetail(err: unknown): string {
-  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data
-    ?.detail
+  const error = err as {
+    code?: string
+    response?: { data?: { detail?: unknown } }
+  }
+  // 超时/网络中断时后端没有返回 detail，不能误报成“文件格式”问题。
+  if (error?.code === 'ECONNABORTED' || error?.code === 'ERR_NETWORK') {
+    return '处理超时，请稍后重试；若清单较大请分批上传'
+  }
+  const detail = error?.response?.data?.detail
   if (typeof detail === 'string') return detail
   return '操作失败，请检查文件格式'
 }

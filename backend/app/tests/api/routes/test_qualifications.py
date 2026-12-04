@@ -2099,3 +2099,36 @@ def test_backup_t1_delayed_promotion_trace_and_batch_detail(
     ws = load_workbook(BytesIO(export_resp.content)).active
     assert ws.max_row == 3
 
+
+def test_parse_delete_list_queries_signatures_in_a_single_statement(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """大清单解析不能逐行查库（无索引全表扫描累计超时），必须一次批量查出。"""
+    from unittest.mock import patch
+
+    marker = _unique_marker()
+    _seed_import_delete_targets(marker)
+    lines = ["签名,开始时间,结束时间"] + [
+        f"删除签名甲{marker},2026-05-01 10:00:00," for _ in range(300)
+    ]
+    content = ("\n".join(lines)).encode("utf-8")
+
+    signature_selects: list[str] = []
+    original_exec = Session.exec
+
+    def counting_exec(self, statement, *args, **kwargs):  # type: ignore[no-untyped-def]
+        text = str(statement)
+        if "qualification_info" in text and "sms_signature" in text:
+            signature_selects.append(text)
+        return original_exec(self, statement, *args, **kwargs)
+
+    with patch.object(Session, "exec", counting_exec):
+        r = client.post(
+            f"{settings.API_V1_STR}/qualifications/import/parse-delete",
+            headers=superuser_token_headers,
+            files={"file": ("delete.csv", content)},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["matched_count"] == 1
+    assert len(signature_selects) == 1, f"expected 1 signature lookup, got {len(signature_selects)}"
+

@@ -1887,6 +1887,11 @@ def _match_delete_rows(
     matched: list[dict[str, Any]] = []
     unmatched: list[dict[str, Any]] = []
     targets: list[QualificationInfo] = []
+
+    # 先解析出所有有效行，再一次批量查出全部候选资质。
+    # 不能逐行查库：sms_signature 等值查询在大表上是全表扫描，几百行清单会累计超时。
+    pending: list[tuple[dict[str, Any], datetime, datetime]] = []
+    signatures: set[str] = set()
     for row_idx, signature, start_text, end_text in rows:
         entry = {"row": row_idx, "signature": signature, "start": start_text or None, "end": end_text or None}
         if not signature:
@@ -1896,13 +1901,22 @@ def _match_delete_rows(
         if window is None:
             unmatched.append({**entry, "reason": "时间格式无效"})
             continue
-        start_utc, end_utc = window
+        pending.append((entry, *window))
+        signatures.add(signature)
+
+    candidates_by_signature: dict[str, list[QualificationInfo]] = {}
+    if signatures:
         existing = session.exec(
             select(QualificationInfo).where(
-                QualificationInfo.sms_signature == signature,
+                sql_col(QualificationInfo.sms_signature).in_(signatures),
                 QualificationInfo.archived == False,  # noqa: E712
             )
         ).all()
+        for q in existing:
+            candidates_by_signature.setdefault(q.sms_signature or "", []).append(q)
+
+    for entry, start_utc, end_utc in pending:
+        existing = candidates_by_signature.get(entry["signature"], [])
         hits = [q for q in existing if start_utc <= _as_utc(q.created_at) < end_utc]
         if not existing:
             unmatched.append({**entry, "reason": "签名不存在"})
@@ -1922,6 +1936,8 @@ def _match_delete_rows(
                     for q in hits
                 ],
             })
+    # 未匹配原因按源表行号排序，便于用户对照原文件逐行核对。
+    unmatched.sort(key=lambda item: item["row"])
     return matched, unmatched, targets
 
 

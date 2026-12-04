@@ -6,6 +6,10 @@ import type {
   FileAttachmentPublic,
 } from './types'
 
+// 导入/预览/删除清单需上传完整 Excel（可能含大量图片，几十 MB），
+// 且后端要做匹配计算，10 秒全局超时不够，单独放宽。
+const IMPORT_TIMEOUT = 5 * 60 * 1000
+
 export const getQualifications = async (params?: {
   page?: number
   page_size?: number
@@ -202,7 +206,8 @@ export const parseQualificationDeleteList = async (
   form.append('file', file)
   const response = await api.post(
     '/api/v1/qualifications/import/parse-delete',
-    form
+    form,
+    { timeout: IMPORT_TIMEOUT }
   )
   return response.data
 }
@@ -212,7 +217,9 @@ export const deleteQualificationsByImport = async (
 ): Promise<ImportDeleteResult> => {
   const form = new FormData()
   form.append('file', file)
-  const response = await api.post('/api/v1/qualifications/import/delete', form)
+  const response = await api.post('/api/v1/qualifications/import/delete', form, {
+    timeout: IMPORT_TIMEOUT,
+  })
   return response.data
 }
 
@@ -281,9 +288,6 @@ export interface ImportPreviewResult {
   summary?: ImportPreviewSummary
   row_results?: ImportRowResult[]
 }
-
-// 导入/预览需上传完整 Excel（可能含大量图片，几十 MB），10 秒全局超时不够，单独放宽
-const IMPORT_TIMEOUT = 5 * 60 * 1000
 
 export const importQualifications = async (
   file: File,

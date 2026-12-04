@@ -39,7 +39,7 @@ class QualificationInfoBase(SQLModel):
     handler_phone: str | None = Field(default=None, max_length=20)
 
     # 签名与模板
-    sms_signature: str | None = Field(default=None, max_length=200)
+    sms_signature: str | None = Field(default=None, max_length=200, index=True)
     signature_series: str | None = Field(default=None, max_length=100, index=True)
     signature_series_names: list[str] = Field(default_factory=list, sa_column=Column(JSONB, nullable=False, server_default="[]"))
     qualification_levels: list[str] = Field(default_factory=list, sa_column=Column(JSONB, nullable=False, server_default="[]"))
