@@ -2132,3 +2132,52 @@ def test_parse_delete_list_queries_signatures_in_a_single_statement(
     assert r.json()["matched_count"] == 1
     assert len(signature_selects) == 1, f"expected 1 signature lookup, got {len(signature_selects)}"
 
+
+def test_delete_list_tolerates_seconds_drift_for_exact_time(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    """回归：清单写 10:00:00，资质实际落地 10:00:02（客户反馈“17 秒上传 18 秒落地”），
+    精确到秒的开始时间必须带容错，否则大量误判「时间不符」。"""
+    marker = _unique_marker()
+    # 实际入库时间比清单时间晚 2 秒
+    actual = datetime(2026, 5, 1, 2, 0, 2, tzinfo=timezone.utc)  # 本地 10:00:02
+    with Session(engine) as session:
+        session.add(QualificationInfo(
+            enterprise_name=f"秒级容错{marker}", sms_signature=f"秒级容错{marker}",
+            created_at=actual, updated_at=actual,
+        ))
+        session.commit()
+
+    r = client.post(
+        f"{settings.API_V1_STR}/qualifications/import/parse-delete",
+        headers=superuser_token_headers,
+        files={"file": ("drift.csv", (
+            f"签名,开始时间,结束时间\n秒级容错{marker},2026-05-01 10:00:00,"
+        ).encode())},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["matched_count"] == 1, f"应容错命中，实际：{body}"
+    assert body["unmatched"] == []
+
+    # 超出容错范围（差 30 秒）仍应判「时间不符」，避免误删
+    far_marker = _unique_marker()
+    far_actual = datetime(2026, 5, 1, 2, 0, 30, tzinfo=timezone.utc)
+    with Session(engine) as session:
+        session.add(QualificationInfo(
+            enterprise_name=f"超范围{far_marker}", sms_signature=f"超范围{far_marker}",
+            created_at=far_actual, updated_at=far_actual,
+        ))
+        session.commit()
+    far = client.post(
+        f"{settings.API_V1_STR}/qualifications/import/parse-delete",
+        headers=superuser_token_headers,
+        files={"file": ("drift2.csv", (
+            f"签名,开始时间,结束时间\n超范围{far_marker},2026-05-01 10:00:00,"
+        ).encode())},
+    )
+    assert far.status_code == 200, far.text
+    far_body = far.json()
+    assert far_body["matched_count"] == 0
+    assert [u["reason"] for u in far_body["unmatched"]] == ["时间不符"]
+

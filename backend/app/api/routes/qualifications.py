@@ -1544,6 +1544,7 @@ def download_qualification_delete_template() -> Any:
         "2. 开始时间：必填，资质的导入时间。可只填日期（2026-01-01）或精确到秒（2026-01-01 10:30:25）",
         "3. 结束时间：选填。留空表示匹配开始时间当天（只填日期）或该秒（填到时分秒）；填写后匹配时间段，结束日只填日期时含当天",
         "4. 上传后先预览匹配结果，确认后才会删除；删除为归档，不影响历史报备文件",
+        "5. 精确到秒的时间前后各放宽 2 秒容错，上传与入库的秒级延迟不会误判为「时间不符」；建议按批次多行一起填写，区间重叠的记录只删一次",
     ], 2):
         notes.cell(row=i, column=1, value=note)
 
@@ -1856,17 +1857,30 @@ def _parse_delete_time(text: str) -> tuple[datetime, bool] | None:
         return None
 
 
+_DELETE_TIME_TOLERANCE = timedelta(seconds=2)
+
+
 def _resolve_delete_window(start_text: str, end_text: str) -> tuple[datetime, datetime] | None:
-    """把开始/结束文本转为 UTC 窗口 [start, end)；结束为空时按开始精度取整秒或整天。"""
+    """把开始/结束文本转为 UTC 窗口 [start, end)。
+
+    精确到秒的时间前后各放宽 2 秒容错：客户上传与系统落地存在秒级延迟
+    （如 17 秒上传、18 秒落地），零容错会把整批误判成「时间不符」。
+    只填日期的窗口已是整天，无需容错。
+    """
     start = _parse_delete_time(start_text)
     if start is None:
         return None
     local_tz = get_timezone()  # type: ignore[no-untyped-call]
     start_at, start_has_time = start
     start_utc = start_at.replace(tzinfo=start_at.tzinfo or local_tz).astimezone(timezone.utc)
+    if start_has_time:
+        start_utc -= _DELETE_TIME_TOLERANCE
     if not end_text:
         span = timedelta(seconds=1) if start_has_time else timedelta(days=1)
-        return start_utc, start_utc + span
+        end_utc = start_at.replace(tzinfo=start_at.tzinfo or local_tz).astimezone(timezone.utc) + span
+        if start_has_time:
+            end_utc += _DELETE_TIME_TOLERANCE
+        return start_utc, end_utc
     end = _parse_delete_time(end_text)
     if end is None:
         return None
@@ -1874,6 +1888,8 @@ def _resolve_delete_window(start_text: str, end_text: str) -> tuple[datetime, da
     end_utc = end_at.replace(tzinfo=end_at.tzinfo or local_tz).astimezone(timezone.utc)
     if not end_has_time:
         end_utc += timedelta(days=1)
+    else:
+        end_utc += _DELETE_TIME_TOLERANCE
     return start_utc, end_utc
 
 
