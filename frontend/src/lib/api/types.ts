@@ -54,6 +54,7 @@ export interface QualificationInfo {
   specific_usage: string | null
   // 引流信息
   diversion_number: string | null
+  diversion_number_2: string | null
   diversion_number_type: string | null
   diversion_number_usage: string | null
   diversion_content: string | null
@@ -68,6 +69,8 @@ export interface QualificationInfo {
   // 备用库导入批次与划转留痕
   import_row_no?: number | null
   source_batch_id?: string | null
+  imported_by_id?: string | null
+  imported_by_name?: string | null
   promoted_from_library?: string | null
   promoted_at?: string | null
   promotion_note?: string | null

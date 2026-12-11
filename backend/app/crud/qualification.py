@@ -27,9 +27,7 @@ def matching_series_names(
     return list(dict.fromkeys(rule.series_name for rule in matches))
 
 
-def qualification_signature_key(
-    item: QualificationInfo,
-) -> tuple[str, str, str, str, str, str, str]:
+def qualification_signature_key(item: QualificationInfo) -> tuple[str, ...]:
     """同一条资质的判定键：证件号/企业名 + 签名 + 责任人 + 模板 + 引流信息。"""
     entity_key = (item.cert_number or "").strip() or (item.enterprise_name or "").strip()
     responsible_key = (
@@ -43,6 +41,7 @@ def qualification_signature_key(
         responsible_key,
         (item.sms_template_content or "").strip(),
         (item.diversion_number or "").strip(),
+        (item.diversion_number_2 or "").strip(),
         short_link,
         (item.diversion_long_link or "").strip(),
     )
@@ -85,6 +84,7 @@ def list_qualifications(
     library: Literal["primary", "backup"] = "primary",
     backup_status: Literal["all", "pending", "promoted"] = "all",
     source_batch_id: uuid.UUID | None = None,
+    imported_by_id: uuid.UUID | None = None,
     signature_series: str | None = None,
     qualification_level: Literal["P0", "P1", "P2"] | None = None,
     business_type: str | None = None,
@@ -112,6 +112,8 @@ def list_qualifications(
         )
     if source_batch_id is not None:
         query = query.where(QualificationInfo.source_batch_id == source_batch_id)
+    if imported_by_id is not None:
+        query = query.where(QualificationInfo.imported_by_id == imported_by_id)
 
     if enterprise_name:
         query = query.where(QualificationInfo.enterprise_name.contains(enterprise_name))
@@ -149,6 +151,7 @@ def list_qualifications(
         query = query.where(
             or_(
                 QualificationInfo.diversion_number.contains(diversion_info),
+                QualificationInfo.diversion_number_2.contains(diversion_info),
                 QualificationInfo.diversion_short_link.contains(diversion_info),
                 QualificationInfo.diversion_long_link.contains(diversion_info),
                 QualificationInfo.link_address.contains(diversion_info),
@@ -163,9 +166,12 @@ def list_qualifications(
 
 
 def create_qualification(
-    *, session: Session, create: QualificationInfoCreate
+    *, session: Session, create: QualificationInfoCreate, imported_by_id: uuid.UUID | None = None,
+    imported_by_name: str | None = None,
 ) -> QualificationInfo:
     db_obj = QualificationInfo.model_validate(create)
+    db_obj.imported_by_id = imported_by_id
+    db_obj.imported_by_name = imported_by_name
     db_obj.signature_series_names = matching_series_names(session, db_obj.sms_signature)
     db_obj.signature_series = db_obj.signature_series_names[0] if db_obj.signature_series_names else None
     apply_managed_signature_levels(session, db_obj)

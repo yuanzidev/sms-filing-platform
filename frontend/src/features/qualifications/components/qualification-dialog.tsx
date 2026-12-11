@@ -114,6 +114,7 @@ const formSchema = z.object({
   business_subtype: z.string().optional(),
   specific_usage: z.string().optional(),
   diversion_number: z.string().optional(),
+  diversion_number_2: z.string().optional(),
   diversion_number_type: z.string().optional(),
   diversion_number_usage: z.string().optional(),
   diversion_content: z.string().optional(),
@@ -367,6 +368,7 @@ export function QualificationDialog({
         business_subtype: qualification.business_subtype || '',
         specific_usage: qualification.specific_usage || '',
         diversion_number: qualification.diversion_number || '',
+        diversion_number_2: qualification.diversion_number_2 || '',
         diversion_number_type: qualification.diversion_number_type || '',
         diversion_number_usage: qualification.diversion_number_usage || '',
         diversion_content: qualification.diversion_content || '',
@@ -413,6 +415,7 @@ export function QualificationDialog({
         business_subtype: '',
         specific_usage: '',
         diversion_number: '',
+        diversion_number_2: '',
         diversion_number_type: '',
         diversion_number_usage: '',
         diversion_content: '',
@@ -1064,14 +1067,25 @@ export function QualificationDialog({
                     name='diversion_number'
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>引流号码</FormLabel>
+                        <FormLabel>引流号码1</FormLabel>
                         <FormControl>
                           <Input
-                            placeholder='引流号码'
+                            placeholder='引流号码1'
                             {...field}
                             value={field.value || ''}
                           />
                         </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={form.control}
+                    name='diversion_number_2'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>引流号码2</FormLabel>
+                        <FormControl><Input placeholder='引流号码2' {...field} value={field.value || ''} /></FormControl>
                         <FormMessage />
                       </FormItem>
                     )}

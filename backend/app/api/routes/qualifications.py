@@ -117,6 +117,8 @@ _QUALIFICATION_HEADER_TO_FIELD = {
     "业务细类": "business_subtype",
     "具体用途": "specific_usage",
     "引流号码": "diversion_number",
+    "引流号码1": "diversion_number",
+    "引流号码2": "diversion_number_2",
     "引流号码类型": "diversion_number_type",
     "引流号码用途": "diversion_number_usage",
     "引流内容": "diversion_content",
@@ -176,7 +178,8 @@ _QUALIFICATION_HEADERS = [
     "业务类型",
     "业务细类",
     "具体用途",
-    "引流号码",
+    "引流号码1",
+    "引流号码2",
     "引流短链",
     "引流长链",
     "商标唯一性举证",
@@ -261,7 +264,8 @@ def download_qualification_template() -> Any:
         "验证码",  # 业务类型
         "登录验证",  # 业务细类
         "用户登录验证",  # 具体用途
-        "13800000000",  # 引流号码
+        "13800000000",  # 引流号码1
+        "13900000000",  # 引流号码2
         "https://t.example.com/a1b2",  # 引流短链
         "https://example.com/campaign/detail?source=sms",  # 引流长链
         "",  # 商标唯一性举证
@@ -297,7 +301,7 @@ def download_qualification_template() -> Any:
         "8. 法人证件类型/号码/地址：选填；运营商报备强依赖时再填",
         "9. 资质级别：选填，可填 P0、P1、P2；多个级别用顿号或逗号分隔。更新已有资质时请保留原行其他字段；已在签名资质级别管理中设置的签名以管理级别为准",
         "10. 支持图片的列：单位证件图片、责任人身份证正面/反面、法人身份证正面/反面、签名举证附件、引流号码举证附件、引流链接举证、商标唯一性举证、其他证明图片、经办人现场照片；图片文件建议小于 10MB，支持 PNG、JPEG 格式",
-        "11. 同一「单位证件号码（为空按企业名）+ 短信签名 + 责任人 + 短信模板内容 + 引流号码/短链/长链」视为同一条资质，重导入会整行覆盖并刷新入库时间；责任人或模板/引流不同的同签名记录会分别保留",
+        "11. 同一「单位证件号码（为空按企业名）+ 短信签名 + 责任人 + 短信模板内容 + 引流号码1/2 + 短链/长链」视为同一条资质，重导入会整行覆盖并刷新入库时间；责任人或模板/引流不同的同签名记录会分别保留",
         "12. 导入备用资质库时，整批数据先完整留在备用库并生成导入批次，次日（T+1）系统自动将符合企业全称/规范简称的资质划入主库并在备用库保留划转痕迹",
     ]
     for i, note in enumerate(notes, 2):
@@ -557,6 +561,7 @@ def _analyze_qualification_import(
             business_subtype=cell("business_subtype"),
             specific_usage=cell("specific_usage"),
             diversion_number=cell("diversion_number"),
+            diversion_number_2=cell("diversion_number_2"),
             diversion_number_type=cell("diversion_number_type"),
             diversion_number_usage=cell("diversion_number_usage"),
             diversion_content=cell("diversion_content"),
@@ -681,6 +686,7 @@ def import_qualifications(
     *,
     session: SessionDep,
     current_user: CurrentUser,
+    request: Request,
     file: UploadFile = File(...),
     library: Literal["primary", "backup"] = Form("primary"),
 ) -> Any:
@@ -766,12 +772,16 @@ def import_qualifications(
         existing.created_at = imported_at
         existing.updated_at = imported_at
         existing.import_row_no = row_idx
+        existing.imported_by_id = current_user.id
+        existing.imported_by_name = current_user.username
         if batch is not None:
             existing.source_batch_id = batch.id
         session.add(existing)
 
     for obj, row_idx in to_insert:
         obj.import_row_no = row_idx
+        obj.imported_by_id = current_user.id
+        obj.imported_by_name = current_user.username
         obj.created_at = imported_at
         obj.updated_at = imported_at
         obj.signature_series_names = matching_series_names(session, obj.sms_signature, series_rules)
@@ -824,6 +834,13 @@ def import_qualifications(
             errors.extend(img_errors)
 
     session.commit()
+    log_operation(
+        session=session, user=current_user,
+        user_ip=request.client.host if request.client else "",
+        module="qualifications", action="import",
+        target=file.filename or "资质导入",
+        detail=f"新增 {len(objects)} 条，更新 {len(to_update)} 条",
+    )
 
     response_payload: dict[str, Any] = {
         "total": len(objects) + len(to_update) + len(skipped_rows) + len({e["row"] for e in errors}),
@@ -1040,6 +1057,31 @@ def batch_by_signatures(*, session: SessionDep, body: BatchSignatureRequest) -> 
     )
 
 
+@router.get("/importers", dependencies=[read_perm])
+def list_qualification_importers(session: SessionDep) -> list[dict[str, str]]:
+    rows = session.exec(
+        select(QualificationInfo.imported_by_id, QualificationInfo.imported_by_name)
+        .where(
+            QualificationInfo.imported_by_id.is_not(None),
+            QualificationInfo.archived == False,  # noqa: E712
+        )
+        .distinct()
+        .order_by(QualificationInfo.imported_by_name)
+    ).all()
+    return [{"id": str(user_id), "name": name or str(user_id)} for user_id, name in rows]
+
+
+@router.get("/ids-by-importer", dependencies=[read_perm])
+def list_qualification_ids_by_importer(
+    session: SessionDep, imported_by_id: uuid.UUID, library: Literal["primary", "backup"] = "primary",
+) -> list[uuid.UUID]:
+    return list(session.exec(select(QualificationInfo.id).where(
+        QualificationInfo.imported_by_id == imported_by_id,
+        QualificationInfo.library == library,
+        QualificationInfo.archived == False,  # noqa: E712
+    )).all())
+
+
 @router.get("", dependencies=[read_perm], response_model=QualificationInfosPublic)
 @router.get("/", dependencies=[read_perm], include_in_schema=False, response_model=QualificationInfosPublic)
 def read_qualifications(
@@ -1055,6 +1097,7 @@ def read_qualifications(
     library: Literal["primary", "backup"] = "primary",
     backup_status: Literal["all", "pending", "promoted"] = "all",
     source_batch_id: uuid.UUID | None = None,
+    imported_by_id: uuid.UUID | None = None,
     signature_series: str | None = None,
     qualification_level: Literal["P0", "P1", "P2"] | None = None,
     business_type: str | None = None,
@@ -1074,6 +1117,7 @@ def read_qualifications(
         library=library,
         backup_status=backup_status,
         source_batch_id=source_batch_id,
+        imported_by_id=imported_by_id,
         signature_series=signature_series,
         qualification_level=qualification_level,
         business_type=business_type,
@@ -1514,7 +1558,7 @@ def create_qualification_endpoint(
     if create.library not in ("primary", "backup"):
         raise HTTPException(status_code=400, detail="资质库无效")
     _sync_diversion_short_link(create)
-    result = create_qualification(session=session, create=create)
+    result = create_qualification(session=session, create=create, imported_by_id=current_user.id, imported_by_name=current_user.username)
     log_operation(
         session=session,
         user=current_user,
@@ -1770,6 +1814,27 @@ def batch_delete_qualifications(
         )
         deleted_count += 1
     return {"deleted_count": deleted_count}
+
+
+@router.post("/delete-by-importer", dependencies=[write_perm])
+def delete_qualifications_by_importer(
+    *, session: SessionDep, imported_by_id: uuid.UUID,
+    library: Literal["primary", "backup"], current_user: CurrentUser, request: Request,
+) -> dict[str, int]:
+    items = session.exec(select(QualificationInfo).where(
+        QualificationInfo.imported_by_id == imported_by_id,
+        QualificationInfo.library == library,
+        QualificationInfo.archived == False,  # noqa: E712
+    )).all()
+    for item in items:
+        delete_qualification(session=session, db_obj=item)
+    log_operation(
+        session=session, user=current_user,
+        user_ip=request.client.host if request.client else "",
+        module="qualifications", action="delete_by_importer",
+        target=str(imported_by_id), detail=f"{library} 删除 {len(items)} 条",
+    )
+    return {"deleted_count": len(items)}
 
 
 @router.delete("/{id}", dependencies=[write_perm])

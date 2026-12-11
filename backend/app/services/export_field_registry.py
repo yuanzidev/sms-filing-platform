@@ -84,7 +84,8 @@ REGISTRY: list[ExportField] = [
     ExportField("chatbot_category", "Chatbot分类", "qualification", "资质信息"),
 
     # ── 引流信息（来源 qualification） ──
-    ExportField("diversion_number", "引流号码", "qualification", "引流信息"),
+    ExportField("diversion_number", "引流号码1", "qualification", "引流信息"),
+    ExportField("diversion_number_2", "引流号码2", "qualification", "引流信息"),
     ExportField("diversion_number_type", "引流号码类型", "qualification", "引流信息"),
     ExportField("diversion_number_usage", "引流号码用途", "qualification", "引流信息"),
     ExportField("diversion_content", "引流内容", "qualification", "引流信息"),

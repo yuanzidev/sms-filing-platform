@@ -13,6 +13,57 @@ from app.core.timezone import get_timezone
 from app.models import FilingSubPortUsage, OperationLog, QualificationInfo, User
 
 
+def test_importer_filter_and_second_number(
+    client: TestClient, superuser_token_headers: dict[str, str]
+) -> None:
+    name = f"导入人筛选-{uuid.uuid4().hex[:8]}"
+    created = client.post(
+        f"{settings.API_V1_STR}/qualifications",
+        headers=superuser_token_headers,
+        json={"enterprise_name": name, "diversion_number": "13800000001", "diversion_number_2": "13800000002"},
+    )
+    assert created.status_code == 200, created.text
+    item = created.json()
+    assert item["imported_by_id"] and item["imported_by_name"]
+    assert item["diversion_number_2"] == "13800000002"
+
+    listed = client.get(
+        f"{settings.API_V1_STR}/qualifications",
+        headers=superuser_token_headers,
+        params={"imported_by_id": item["imported_by_id"], "diversion_info": "13800000002"},
+    )
+    assert listed.status_code == 200, listed.text
+    assert any(row["id"] == item["id"] for row in listed.json()["data"])
+
+    importers = client.get(f"{settings.API_V1_STR}/qualifications/importers", headers=superuser_token_headers)
+    assert importers.status_code == 200, importers.text
+    assert any(row["id"] == item["imported_by_id"] for row in importers.json())
+
+    ids = client.get(
+        f"{settings.API_V1_STR}/qualifications/ids-by-importer",
+        headers=superuser_token_headers,
+        params={"imported_by_id": item["imported_by_id"], "library": "primary"},
+    )
+    assert ids.status_code == 200, ids.text
+    assert item["id"] in ids.json()
+
+    isolated_importer_id = uuid.uuid4()
+    with Session(engine) as session:
+        record = session.get(QualificationInfo, uuid.UUID(item["id"]))
+        assert record is not None
+        record.imported_by_id = isolated_importer_id
+        session.add(record)
+        session.commit()
+    deleted = client.post(
+        f"{settings.API_V1_STR}/qualifications/delete-by-importer",
+        headers=superuser_token_headers,
+        params={"imported_by_id": str(isolated_importer_id), "library": "primary"},
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["deleted_count"] == 1
+    assert client.get(f"{settings.API_V1_STR}/qualifications/{item['id']}", headers=superuser_token_headers).status_code == 404
+
+
 def test_signature_levels_update_all_matching_signatures_regardless_of_enterprise(
     client: TestClient, superuser_token_headers: dict[str, str]
 ) -> None:
@@ -1106,27 +1157,30 @@ def test_template_column_order_matches_new_spec(
     assert headers[17] == "法人姓名"
     assert headers[21] == "法人身份证正面"
     assert headers[22] == "法人身份证反面"
-    assert headers[36] == "引流短链"
-    assert headers[37] == "引流长链"
-    assert headers[38] == "商标唯一性举证"
-    assert headers[39] == "其他证明图片"
-    assert headers[44] == "签名举证附件"
-    assert headers[45] == "引流号码举证附件"
-    assert headers[46] == "引流链接举证"
+    assert headers[35] == "引流号码1"
+    assert headers[36] == "引流号码2"
+    assert headers[37] == "引流短链"
+    assert headers[38] == "引流长链"
+    assert headers[39] == "商标唯一性举证"
+    assert headers[40] == "其他证明图片"
+    assert headers[45] == "签名举证附件"
+    assert headers[46] == "引流号码举证附件"
+    assert headers[47] == "引流链接举证"
+    assert ws.cell(row=2, column=37).value == "13900000000"
     # 旧名不应存在
     assert "链接地址" not in headers
     assert "经办人身份证正面" not in headers
     assert "经办人身份证反面" not in headers
     assert "引流举证附件" not in headers
     # 11.0 新增 Chatbot 三列（APP/平台名称之后、资质级别之前）
-    assert headers[47] == "APP/平台名称"
-    assert headers[48] == "是否包含Chatbot注册"
-    assert headers[49] == "Chatbot描述信息"
-    assert headers[50] == "Chatbot分类"
+    assert headers[48] == "APP/平台名称"
+    assert headers[49] == "是否包含Chatbot注册"
+    assert headers[50] == "Chatbot描述信息"
+    assert headers[51] == "Chatbot分类"
     # 总列数
-    assert len([h for h in headers if h]) == 52
+    assert len([h for h in headers if h]) == 53
     assert headers[-1] == "资质级别"
-    assert ws.cell(row=2, column=52).value == "P0、P2"
+    assert ws.cell(row=2, column=53).value == "P0、P2"
 
 
 def test_import_accepts_renamed_link_address_header(

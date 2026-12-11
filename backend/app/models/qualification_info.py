@@ -59,6 +59,7 @@ class QualificationInfoBase(SQLModel):
 
     # 引流信息
     diversion_number: str | None = Field(default=None, max_length=100)
+    diversion_number_2: str | None = Field(default=None, max_length=100)
     diversion_number_type: str | None = Field(default=None, max_length=50)
     diversion_number_usage: str | None = Field(default=None, max_length=200)
     diversion_content: str | None = Field(default=None)
@@ -81,6 +82,8 @@ class QualificationInfo(QualificationInfoBase, table=True):
     archived: bool = Field(default=False, index=True)
     import_row_no: int | None = Field(default=None)
     source_batch_id: uuid.UUID | None = Field(default=None, index=True)
+    imported_by_id: uuid.UUID | None = Field(default=None, index=True)
+    imported_by_name: str | None = Field(default=None, max_length=100)
     promoted_from_library: str | None = Field(default=None, max_length=20, index=True)
     promoted_at: datetime | None = Field(default=None)
     promotion_note: str | None = Field(default=None, max_length=200)
@@ -122,6 +125,7 @@ class QualificationInfoUpdate(SQLModel):
     business_subtype: str | None = None
     specific_usage: str | None = None
     diversion_number: str | None = None
+    diversion_number_2: str | None = None
     diversion_number_type: str | None = None
     diversion_number_usage: str | None = None
     diversion_content: str | None = None
@@ -140,6 +144,8 @@ class QualificationInfoPublic(QualificationInfoBase):
     updated_at: datetime
     import_row_no: int | None = None
     source_batch_id: uuid.UUID | None = None
+    imported_by_id: uuid.UUID | None = None
+    imported_by_name: str | None = None
     promoted_from_library: str | None = None
     promoted_at: datetime | None = None
     promotion_note: str | None = None

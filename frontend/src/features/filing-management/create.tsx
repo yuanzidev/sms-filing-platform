@@ -16,7 +16,7 @@ import { getExportGroups } from '@/lib/api/export-groups'
 import { deleteFilingFillOption, getFilingFillOptions, saveFilingFillOption } from '@/lib/api/filing-fill-options'
 import { getSubPortAvailability } from '@/lib/api/filing-sub-port-availability'
 import { getPortInfos } from '@/lib/api/port-info'
-import { getQualifications } from '@/lib/api/qualifications'
+import { getQualifications, getQualificationImporters, getQualificationIdsByImporter } from '@/lib/api/qualifications'
 import { createSubPortRule, getSubPortRules } from '@/lib/api/sub-port-rules'
 import type {
   QualificationInfo,
@@ -118,6 +118,8 @@ export function FilingCreatePage() {
   // Step 1 state
   const [qualPage, setQualPage] = useState(1)
   const [qualSearch, setQualSearch] = useState('')
+  const [importerId, setImporterId] = useState('')
+  const [selectingImporter, setSelectingImporter] = useState(false)
   const [selectedRows, setSelectedRows] = useState<RowSelectionState>({})
 
   // Step 2 state (port selection)
@@ -155,16 +157,18 @@ export function FilingCreatePage() {
   const { data: qualData } = useQuery({
     queryKey: [
       'qualifications',
-      { page: qualPage, page_size: 10, sms_signature: qualSearch || undefined, library },
+      { page: qualPage, page_size: 10, sms_signature: qualSearch || undefined, imported_by_id: importerId || undefined, library },
     ],
     queryFn: () =>
       getQualifications({
         page: qualPage,
         page_size: 10,
         sms_signature: qualSearch || undefined,
+        imported_by_id: importerId || undefined,
         library,
       }),
   })
+  const { data: importers = [] } = useQuery({ queryKey: ['qualification-importers'], queryFn: getQualificationImporters })
   const { data: fillOptions = [] } = useQuery({ queryKey: ['filing-fill-options'], queryFn: getFilingFillOptions })
 
   // Fetch export groups
@@ -279,6 +283,7 @@ export function FilingCreatePage() {
         enableSorting: false,
       },
       { accessorKey: 'enterprise_name', header: '企业名称' },
+      { accessorKey: 'imported_by_name', header: '导入人', cell: ({ getValue }) => getValue() || '历史数据' },
       {
         accessorKey: 'legal_representative_name',
         header: '法人',
@@ -644,6 +649,22 @@ export function FilingCreatePage() {
                     }}
                     className='w-64'
                   />
+                  <Select value={importerId || '__all__'} onValueChange={(value) => { setImporterId(value === '__all__' ? '' : value); setSelectedRows({}); setQualPage(1) }}>
+                    <SelectTrigger className='w-40'><SelectValue placeholder='选择导入人' /></SelectTrigger>
+                    <SelectContent><SelectItem value='__all__'>全部导入人</SelectItem>{importers.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
+                  </Select>
+                  {importerId && <Button variant='outline' size='sm' disabled={selectingImporter} onClick={async () => {
+                    setSelectingImporter(true)
+                    try {
+                      const ids = await getQualificationIdsByImporter(importerId, library)
+                      setSelectedRows(Object.fromEntries(ids.map((id) => [id, true])))
+                      toast.success(`已选中该导入人的 ${ids.length} 条资质`)
+                    } catch {
+                      toast.error('选择资质失败')
+                    } finally {
+                      setSelectingImporter(false)
+                    }
+                  }}>选中该导入人全部资质</Button>}
                   <span className='text-muted-foreground text-sm'>
                     已选 {selectedIds.length} 个资质
                   </span>

@@ -16,10 +16,12 @@ import {
   batchDeleteQualifications,
   classifySignatures,
   deleteQualification,
+  deleteQualificationsByImporter,
   downloadQualificationImportErrorReport,
   downloadQualificationImportReconcileReport,
   downloadQualificationTemplate,
   getQualifications,
+  getQualificationImporters,
   importQualifications,
   previewQualificationsImport,
   getSignatureSeriesRules,
@@ -76,6 +78,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
   const [dialogOpen, setDialogOpen] = useState(false)
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [batchDeleteDialogOpen, setBatchDeleteDialogOpen] = useState(false)
+  const [importerDeleteOpen, setImporterDeleteOpen] = useState(false)
   const [signatureLevelsOpen, setSignatureLevelsOpen] = useState(false)
   const [toDelete, setToDelete] = useState<QualificationInfo | undefined>()
   const [importDialogOpen, setImportDialogOpen] = useState(false)
@@ -111,6 +114,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
     qualification_level: '',
     business_type: '',
     business_attribute: '',
+    imported_by_id: '',
   })
   const [appliedFilters, setAppliedFilters] = useState<{
     enterprise_name?: string
@@ -123,9 +127,11 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
     qualification_level?: 'P0' | 'P1' | 'P2'
     business_type?: string
     business_attribute?: string
+    imported_by_id?: string
   }>({})
   const queryClient = useQueryClient()
   const { data: seriesRules = [] } = useQuery({ queryKey: ['signature-series-rules'], queryFn: getSignatureSeriesRules })
+  const { data: importers = [] } = useQuery({ queryKey: ['qualification-importers'], queryFn: getQualificationImporters })
   const saveRule = useMutation({
     mutationFn: async () => {
       if (editingRuleId) {
@@ -227,6 +233,11 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
         ...appliedFilters,
       }),
   })
+  const { data: importerTotal } = useQuery({
+    queryKey: ['qualifications', 'importer-total', library, appliedFilters.imported_by_id],
+    queryFn: () => getQualifications({ library, imported_by_id: appliedFilters.imported_by_id, page_size: 1 }),
+    enabled: !!appliedFilters.imported_by_id,
+  })
 
   const handleSearch = () => {
     setAppliedFilters({
@@ -241,6 +252,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
       qualification_level: searchInputs.qualification_level ? searchInputs.qualification_level as 'P0' | 'P1' | 'P2' : undefined,
       business_type: searchInputs.business_type.trim() || undefined,
       business_attribute: searchInputs.business_attribute.trim() || undefined,
+      imported_by_id: searchInputs.imported_by_id || undefined,
     })
     setPage(1)
     setRowSelection({})
@@ -257,6 +269,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
       qualification_level: '',
       business_type: '',
       business_attribute: '',
+      imported_by_id: '',
     })
     setAppliedFilters({})
     setBackupStatusFilter('all')
@@ -306,10 +319,21 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
     },
     onError: () => toast.error('批量删除失败'),
   })
+  const importerDeleteMutation = useMutation({
+    mutationFn: () => deleteQualificationsByImporter(appliedFilters.imported_by_id!, library),
+    onSuccess: (result) => {
+      toast.success(`已删除 ${result.deleted_count} 条记录`)
+      setImporterDeleteOpen(false)
+      setRowSelection({})
+      queryClient.invalidateQueries({ queryKey: ['qualifications'] })
+    },
+    onError: () => toast.error('按导入人删除失败'),
+  })
 
   const columns = useMemo<ColumnDef<QualificationInfo>[]>(
     () => [
       { accessorKey: 'enterprise_name', header: '企业名称' },
+      { accessorKey: 'imported_by_name', header: '导入人', cell: ({ getValue }) => getValue() || '历史数据' },
       {
         accessorKey: 'legal_representative_name',
         header: '法人',
@@ -486,6 +510,11 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
                 删除 ({selectedCount})
               </Button>
             )}
+            {has('qualification:write') && appliedFilters.imported_by_id && (
+              <Button variant='destructive' onClick={() => setImporterDeleteOpen(true)}>
+                删除此导入人全部资质
+              </Button>
+            )}
             {has('qualification:write') && (
               <Button variant='outline' onClick={() => setImportDeleteOpen(true)}>
                 <Trash2 className='mr-2 h-4 w-4' />
@@ -509,6 +538,13 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
 
         {/* Filters */}
         <div className='border-border/80 bg-card mt-4 mb-4 flex flex-wrap items-end gap-3 rounded-lg border p-4 shadow-sm shadow-slate-950/5'>
+          <div className='flex flex-col gap-1'>
+            <label className='text-muted-foreground text-sm'>导入人</label>
+            <Select value={searchInputs.imported_by_id || '__all__'} onValueChange={(value) => setSearchInputs((s) => ({ ...s, imported_by_id: value === '__all__' ? '' : value }))}>
+              <SelectTrigger className='w-40'><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value='__all__'>全部</SelectItem>{importers.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
           {library === 'backup' && <>
             <div className='flex flex-col gap-1'>
               <label className='text-muted-foreground text-sm'>划转状态</label>
@@ -781,6 +817,7 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
         onDownloadReconcileReport={downloadQualificationImportReconcileReport}
         onSuccess={() => {
           queryClient.invalidateQueries({ queryKey: ['qualifications'] })
+          queryClient.invalidateQueries({ queryKey: ['qualification-importers'] })
           queryClient.invalidateQueries({ queryKey: ['backup-import-batches'] })
         }}
       />
@@ -842,6 +879,20 @@ export function QualificationsPage({ library = 'primary' }: { library?: 'primary
             >
               删除
             </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={importerDeleteOpen} onOpenChange={setImporterDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认按导入人删除</AlertDialogTitle>
+            <AlertDialogDescription>
+              将删除{library === 'primary' ? '主库' : '备用库'}中由「{importers.find((item) => item.id === appliedFilters.imported_by_id)?.name}」导入的全部 {importerTotal?.total ?? 0} 条资质，包括当前其他筛选条件未显示的记录。历史报备文件不受影响。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction onClick={() => importerDeleteMutation.mutate()} className='bg-red-600 hover:bg-red-700'>删除</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

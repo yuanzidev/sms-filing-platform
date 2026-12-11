@@ -22,12 +22,27 @@ export const getQualifications = async (params?: {
   library?: 'primary' | 'backup'
   backup_status?: 'all' | 'pending' | 'promoted'
   source_batch_id?: string
+  imported_by_id?: string
   signature_series?: string
   qualification_level?: 'P0' | 'P1' | 'P2'
   business_type?: string
   business_attribute?: string
 }): Promise<QualificationListResponse> => {
   const response = await api.get('/api/v1/qualifications', { params })
+  return response.data
+}
+
+export const getQualificationImporters = async (): Promise<{ id: string; name: string }[]> => {
+  const response = await api.get('/api/v1/qualifications/importers')
+  return response.data
+}
+
+export const getQualificationIdsByImporter = async (
+  importedById: string, library: 'primary' | 'backup'
+): Promise<string[]> => {
+  const response = await api.get('/api/v1/qualifications/ids-by-importer', {
+    params: { imported_by_id: importedById, library },
+  })
   return response.data
 }
 
@@ -88,6 +103,15 @@ export const batchDeleteQualifications = async (
 ): Promise<{ deleted_count: number }> => {
   const response = await api.post('/api/v1/qualifications/batch-delete', {
     ids,
+  })
+  return response.data
+}
+
+export const deleteQualificationsByImporter = async (
+  importedById: string, library: 'primary' | 'backup'
+): Promise<{ deleted_count: number }> => {
+  const response = await api.post('/api/v1/qualifications/delete-by-importer', null, {
+    params: { imported_by_id: importedById, library },
   })
   return response.data
 }

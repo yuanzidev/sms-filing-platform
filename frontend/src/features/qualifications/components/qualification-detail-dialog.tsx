@@ -201,7 +201,8 @@ export function QualificationDetailDialog({
                 </Section>
 
                 <Section title='引流信息'>
-                  <FieldRow label='引流号码' value={d.diversion_number} />
+                  <FieldRow label='引流号码1' value={d.diversion_number} />
+                  <FieldRow label='引流号码2' value={d.diversion_number_2} />
                   <FieldRow
                     label='引流号码类型'
                     value={d.diversion_number_type}
