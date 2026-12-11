@@ -316,6 +316,7 @@ def generate_export_file(
 def _embed_cell_images(ws, cell_images: dict[str, bytes]) -> list[io.BytesIO]:
     """Embed image bytes as normal xlsx drawing images anchored to cells."""
     from openpyxl.drawing.image import Image as XLImage
+    from PIL import Image as PILImage
 
     streams: list[io.BytesIO] = []
     max_width_px = 120
@@ -325,6 +326,13 @@ def _embed_cell_images(ws, cell_images: dict[str, bytes]) -> list[io.BytesIO]:
         stream = io.BytesIO(image_bytes)
         try:
             image = XLImage(stream)
+            if image.format not in ("gif", "jpeg", "png"):
+                with PILImage.open(stream) as source:
+                    converted = io.BytesIO()
+                    mode = "RGBA" if "A" in source.getbands() else "RGB"
+                    source.convert(mode).save(converted, format="PNG")
+                stream = converted
+                image = XLImage(stream)
         except Exception:
             continue
 

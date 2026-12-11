@@ -8,7 +8,7 @@ from io import BytesIO
 
 import pytest
 from fastapi.testclient import TestClient
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 from PIL import Image as PILImage
 from sqlmodel import Session, delete
 
@@ -106,6 +106,25 @@ def _png_bytes(color: str) -> bytes:
     buf = BytesIO()
     image.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def test_embed_webp_image_can_save_excel() -> None:
+    from app.api.routes.filing_tasks import _embed_cell_images
+
+    source = BytesIO()
+    PILImage.new("RGB", (20, 20), color="red").save(source, format="WEBP")
+    workbook = Workbook()
+    streams = _embed_cell_images(workbook.active, {"A2": source.getvalue()})
+    output = BytesIO()
+    workbook.save(output)
+
+    with zipfile.ZipFile(output) as archive:
+        media = [name for name in archive.namelist() if name.startswith("xl/media/")]
+        assert len(media) == 1
+        assert media[0].endswith(".png")
+        with PILImage.open(BytesIO(archive.read(media[0]))) as image:
+            assert image.format == "PNG"
+    assert streams
 
 
 def test_export_overrides_fill_and_survive_regeneration(
@@ -286,13 +305,15 @@ def test_filing_task_download_embeds_qualification_and_port_images(
     qual_id = _create_qualification(client, superuser_token_headers, "图片导出企业")
     port_id = _create_port(client, superuser_token_headers, "10698IMG")
     qual_png = _png_bytes("red")
-    port_png = _png_bytes("blue")
+    port_webp_buffer = BytesIO()
+    PILImage.new("RGB", (20, 20), color="blue").save(port_webp_buffer, format="WEBP")
+    port_webp = port_webp_buffer.getvalue()
 
     class _MemoryStorage:
         def __init__(self) -> None:
             self.files = {
                 "qualification-cert.png": qual_png,
-                "port-auth.png": port_png,
+                "port-auth.webp": port_webp,
             }
 
         def upload(self, key, data, content_type):
@@ -325,11 +346,11 @@ def test_filing_task_download_embeds_qualification_and_port_images(
                     field_name=None,
                 ),
                 FileAttachment(
-                    original_name="auth.png",
-                    stored_path="port-auth.png",
-                    file_size=len(port_png),
-                    mime_type="image/png",
-                    md5_hash=hashlib.md5(port_png).hexdigest(),
+                    original_name="auth.webp",
+                    stored_path="port-auth.webp",
+                    file_size=len(port_webp),
+                    mime_type="image/webp",
+                    md5_hash=hashlib.md5(port_webp).hexdigest(),
                     entity_type="port_info",
                     entity_id=uuid.UUID(port_id),
                     field_name="授权书图片",
@@ -384,6 +405,7 @@ def test_filing_task_download_embeds_qualification_and_port_images(
             name for name in zf.namelist() if name.startswith("xl/drawings/")
         ]
     assert len(media_files) >= 2
+    assert all(name.endswith(".png") for name in media_files)
     assert drawing_files
 
 
